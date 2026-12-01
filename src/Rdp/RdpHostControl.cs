@@ -1,0 +1,539 @@
+using System;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+using SilentRDP.Models;
+
+namespace SilentRDP.Rdp
+{
+    public enum RdpConnectionState
+    {
+        Disconnected,
+        Connecting,
+        Connected,
+        Reconnecting
+    }
+
+    public sealed class RdpHostControl : AxHost
+    {
+        private IMsRdpClient9 _client;
+        private ConnectionPointCookie _cookie;
+        private EventSink _sink;
+        private readonly Timer _resizeDebounceTimer;
+        private readonly Timer _postLoginResizeTimer;
+
+        private ScaleMode _scaleMode = ScaleMode.AutoRes;
+        private RdpConnectionState _state = RdpConnectionState.Disconnected;
+        private int _lastAppliedWidth;
+        private int _lastAppliedHeight;
+        private uint _lastAppliedScaleFactor;
+        private bool _loginCompleted;
+        private bool _intentionalDisconnect;
+
+        public event Action<RdpConnectionState, string> StateChanged;
+        public event Action<int, int> RemoteSizeChanged;
+
+        public RdpConnectionState ConnectionState => _state;
+        public ScaleMode ScaleMode => _scaleMode;
+        public int CurrentRemoteWidth { get; private set; }
+        public int CurrentRemoteHeight { get; private set; }
+
+        public RdpHostControl() : base(RdpClsids.MsRdpClient9NotSafeForScripting)
+        {
+            _resizeDebounceTimer = new Timer { Interval = 280 };
+            _resizeDebounceTimer.Tick += (s, e) =>
+            {
+                _resizeDebounceTimer.Stop();
+                TryApplyDynamicResolution(force: false);
+            };
+
+            _postLoginResizeTimer = new Timer { Interval = 550 };
+            _postLoginResizeTimer.Tick += (s, e) =>
+            {
+                _postLoginResizeTimer.Stop();
+                if (_scaleMode == ScaleMode.AutoRes)
+                {
+                    TryApplyDynamicResolution(force: true);
+                }
+            };
+        }
+
+        protected override void AttachInterfaces()
+        {
+            try
+            {
+                _client = (IMsRdpClient9)GetOcx();
+            }
+            catch
+            {
+                _client = null;
+            }
+        }
+
+        protected override void CreateSink()
+        {
+            try
+            {
+                _sink = new EventSink(this);
+                _cookie = new ConnectionPointCookie(GetOcx(), _sink, typeof(IMsTscAxEvents));
+            }
+            catch
+            {
+                _cookie = null;
+            }
+        }
+
+        protected override void DetachSink()
+        {
+            try
+            {
+                if (_cookie != null)
+                {
+                    _cookie.Disconnect();
+                    _cookie = null;
+                }
+            }
+            catch
+            {
+                // Ignore cleanup error on shutdown
+            }
+            _sink = null;
+        }
+
+        public void SetScaleMode(ScaleMode mode)
+        {
+            _scaleMode = mode;
+            EnsureSmartSizingEnabled();
+
+            if (_scaleMode == ScaleMode.AutoRes)
+            {
+                if (_state == RdpConnectionState.Connected && _loginCompleted)
+                {
+                    TryApplyDynamicResolution(force: true);
+                }
+            }
+            else
+            {
+                _resizeDebounceTimer.Stop();
+            }
+        }
+
+        public void ConnectProfile(RdpProfile profile)
+        {
+            if (profile == null) return;
+
+            if (!IsHandleCreated)
+            {
+                CreateControl();
+            }
+
+            if (_client == null)
+            {
+                try { _client = (IMsRdpClient9)GetOcx(); } catch { }
+            }
+
+            if (_client == null)
+            {
+                SetState(RdpConnectionState.Disconnected, "Не удалось инициализировать встроенный RDP-движок Windows (mstscax.dll).");
+                return;
+            }
+
+            string cleanHost;
+            int port;
+            RdpProfile.ParseHostAndPort(profile.Host, profile.Port, out cleanHost, out port);
+            if (string.IsNullOrWhiteSpace(cleanHost))
+            {
+                SetState(RdpConnectionState.Disconnected, "Укажите IP-адрес или имя компьютера.");
+                return;
+            }
+
+            try
+            {
+                if (_client.Connected != 0)
+                {
+                    _intentionalDisconnect = true;
+                    _client.Disconnect();
+                }
+            }
+            catch { }
+
+            _intentionalDisconnect = false;
+            _loginCompleted = false;
+            _scaleMode = profile.GetScaleMode();
+
+            try
+            {
+                _client.Server = cleanHost;
+
+                // Split DOMAIN\user if present
+                string rawUser = (profile.Username ?? "").Trim();
+                string domain = "";
+                string user = rawUser;
+                int slashIdx = rawUser.IndexOf('\\');
+                if (slashIdx > 0 && slashIdx < rawUser.Length - 1)
+                {
+                    domain = rawUser.Substring(0, slashIdx).Trim();
+                    user = rawUser.Substring(slashIdx + 1).Trim();
+                }
+
+                _client.Domain = domain;
+                _client.UserName = user;
+
+                // Determine initial desktop resolution
+                int targetW, targetH;
+                if (!TryParseResolution(profile.FixedResolution, out targetW, out targetH))
+                {
+                    targetW = ClampEven(Math.Max(Width, 800));
+                    targetH = ClampEven(Math.Max(Height, 600));
+                }
+
+                _client.DesktopWidth = targetW;
+                _client.DesktopHeight = targetH;
+                _client.ColorDepth = 32;
+                _lastAppliedWidth = targetW;
+                _lastAppliedHeight = targetH;
+                _lastAppliedScaleFactor = NativeMethods.GetValidRdpDesktopScaleFactor(NativeMethods.GetWindowDpiSafe(Handle));
+                CurrentRemoteWidth = targetW;
+                CurrentRemoteHeight = targetH;
+
+                string password = profile.GetPassword();
+                bool hasPassword = !string.IsNullOrEmpty(password);
+
+                IMsRdpClientAdvancedSettings8 adv = _client.AdvancedSettings9;
+                adv.RDPPort = port;
+                adv.ClearTextPassword = password ?? "";
+
+                // Silent connection without popups or prompts
+                adv.EnableCredSspSupport = hasPassword;
+                adv.NegotiateSecurityLayer = true;
+                adv.AuthenticationLevel = 0; // Suppress untrusted certificate dialogs
+                adv.DisplayConnectionBar = false;
+                adv.GrabFocusOnConnect = true;
+                adv.EnableAutoReconnect = true;
+                adv.MaxReconnectAttempts = 20;
+                adv.SmartSizing = true; // Always smooth scaling during resize
+                adv.NetworkConnectionType = 6; // LAN profile for crisp font rendering & speed
+
+                // Strictly clipboard ONLY; disable audio, drives, printers, ports, devices
+                adv.RedirectClipboard = true;
+                adv.RedirectDrives = false;
+                adv.RedirectPrinters = false;
+                adv.RedirectPorts = false;
+                adv.RedirectSmartCards = false;
+                adv.RedirectDevices = false;
+                adv.RedirectPOSDevices = false;
+                adv.RedirectDirectX = false;
+                adv.AudioRedirectionMode = 2; // 2 = Do not play audio
+                adv.AudioCaptureRedirectionMode = false;
+
+                // Keep Windows hotkeys working naturally while focused in remote desktop
+                try
+                {
+                    var sec = _client.SecuredSettings2;
+                    if (sec != null)
+                    {
+                        sec.AudioRedirectionMode = 2;
+                        sec.KeyboardHookMode = 2; // Apply Windows key combos only in fullscreen, or 1 = on remote
+                    }
+                }
+                catch { }
+
+                // Suppress any non-scriptable security/credential prompt dialogs
+                try
+                {
+                    var ns5 = GetOcx() as IMsRdpClientNonScriptable5;
+                    if (ns5 != null)
+                    {
+                        SafeCall(() => ns5.put_ShowRedirectionWarningDialog(false));
+                        SafeCall(() => ns5.put_PromptForCredentials(false));
+                        SafeCall(() => ns5.put_NegotiateSecurityLayer(true));
+                        SafeCall(() => ns5.put_EnableCredSspSupport(hasPassword));
+                        SafeCall(() => ns5.put_RedirectDynamicDrives(false));
+                        SafeCall(() => ns5.put_RedirectDynamicDevices(false));
+                        SafeCall(() => ns5.put_WarnAboutSendingCredentials(false));
+                        SafeCall(() => ns5.put_WarnAboutClipboardRedirection(false));
+                        SafeCall(() => ns5.put_WarnAboutPrinterRedirection(false));
+                        SafeCall(() => ns5.put_PromptForCredsOnClient(false));
+                        SafeCall(() => ns5.put_DisableConnectionBar(true));
+                        SafeCall(() => ns5.put_WarnAboutDirectXRedirection(false));
+                        SafeCall(() => ns5.put_AllowPromptingForCredentials(false));
+                    }
+                }
+                catch { }
+
+                SetState(RdpConnectionState.Connecting, $"Подключение к {profile.DisplayTitle} ({cleanHost})...");
+                _client.Connect();
+            }
+            catch (Exception ex)
+            {
+                SetState(RdpConnectionState.Disconnected, "Ошибка запуска подключения: " + ex.Message);
+            }
+        }
+
+        public void DisconnectSafe()
+        {
+            _resizeDebounceTimer.Stop();
+            _postLoginResizeTimer.Stop();
+            _intentionalDisconnect = true;
+            _loginCompleted = false;
+
+            try
+            {
+                if (_client != null && _client.Connected != 0)
+                {
+                    _client.Disconnect();
+                }
+            }
+            catch { }
+
+            SetState(RdpConnectionState.Disconnected, "Отключено");
+        }
+
+        public void ScheduleResizeSync()
+        {
+            EnsureSmartSizingEnabled();
+            if (_scaleMode != ScaleMode.AutoRes) return;
+            if (_state != RdpConnectionState.Connected || !_loginCompleted) return;
+
+            _resizeDebounceTimer.Stop();
+            _resizeDebounceTimer.Start();
+        }
+
+        protected override void OnSizeChanged(EventArgs e)
+        {
+            base.OnSizeChanged(e);
+            ScheduleResizeSync();
+        }
+
+        private void EnsureSmartSizingEnabled()
+        {
+            try
+            {
+                if (_client != null)
+                {
+                    _client.AdvancedSettings9.SmartSizing = true;
+                }
+            }
+            catch { }
+        }
+
+        private void TryApplyDynamicResolution(bool force)
+        {
+            if (_client == null || _state != RdpConnectionState.Connected || !_loginCompleted) return;
+            if (Width < 200 || Height < 200) return;
+
+            int newW = ClampEven(Width);
+            int newH = ClampEven(Height);
+            uint dpi = NativeMethods.GetWindowDpiSafe(Handle);
+            uint desktopScale = NativeMethods.GetValidRdpDesktopScaleFactor(dpi);
+
+            if (!force && newW == _lastAppliedWidth && newH == _lastAppliedHeight && desktopScale == _lastAppliedScaleFactor)
+            {
+                return;
+            }
+
+            try
+            {
+                if (_client.Connected != 1) return;
+
+                uint physW = (uint)Math.Max(1, Math.Min(10000, Math.Round(newW * 25.4 / dpi)));
+                uint physH = (uint)Math.Max(1, Math.Min(10000, Math.Round(newH * 25.4 / dpi)));
+
+                _client.UpdateSessionDisplaySettings(
+                    (uint)newW,
+                    (uint)newH,
+                    physW,
+                    physH,
+                    0, // ORIENTATION_LANDSCAPE
+                    desktopScale,
+                    100 // Valid device scale factor (100/140/180)
+                );
+
+                _lastAppliedWidth = newW;
+                _lastAppliedHeight = newH;
+                _lastAppliedScaleFactor = desktopScale;
+                CurrentRemoteWidth = newW;
+                CurrentRemoteHeight = newH;
+                EnsureSmartSizingEnabled();
+                RemoteSizeChanged?.Invoke(newW, newH);
+            }
+            catch
+            {
+                // Older remote hosts may not support dynamic resolution; SmartSizing stays active smoothly.
+            }
+        }
+
+        private void SetState(RdpConnectionState state, string message)
+        {
+            _state = state;
+            if (IsHandleCreated && InvokeRequired)
+            {
+                BeginInvoke(new Action(() => StateChanged?.Invoke(state, message)));
+            }
+            else
+            {
+                StateChanged?.Invoke(state, message);
+            }
+        }
+
+        private void HandleOnConnecting()
+        {
+            SetState(RdpConnectionState.Connecting, "Установка соединения...");
+        }
+
+        private void HandleOnConnected()
+        {
+            SetState(RdpConnectionState.Connected, "Подключено");
+            EnsureSmartSizingEnabled();
+        }
+
+        private void HandleOnLoginComplete()
+        {
+            _loginCompleted = true;
+            SetState(RdpConnectionState.Connected, "Сессия активна");
+            EnsureSmartSizingEnabled();
+            if (_scaleMode == ScaleMode.AutoRes)
+            {
+                _postLoginResizeTimer.Stop();
+                _postLoginResizeTimer.Start();
+            }
+        }
+
+        private void HandleOnDisconnected(int discReason)
+        {
+            _resizeDebounceTimer.Stop();
+            _postLoginResizeTimer.Stop();
+            _loginCompleted = false;
+
+            if (_intentionalDisconnect || discReason == 1 || discReason == 2 || discReason == 3)
+            {
+                _intentionalDisconnect = false;
+                SetState(RdpConnectionState.Disconnected, "Сессия завершена");
+                return;
+            }
+
+            string reasonText = DescribeDisconnectReason(discReason);
+            SetState(RdpConnectionState.Disconnected, reasonText);
+        }
+
+        private void HandleOnAutoReconnecting(int attempt)
+        {
+            SetState(RdpConnectionState.Reconnecting, $"Переподключение (попытка {attempt})...");
+        }
+
+        private void HandleOnAutoReconnected()
+        {
+            _loginCompleted = true;
+            SetState(RdpConnectionState.Connected, "Соединение восстановлено");
+            EnsureSmartSizingEnabled();
+        }
+
+        private void HandleOnLogonError(int lError)
+        {
+            if (lError == -2 || lError == -3 || lError == -5)
+            {
+                SetState(RdpConnectionState.Connecting, "Авторизация на удалённом ПК...");
+            }
+        }
+
+        private void HandleOnRemoteSizeChange(int w, int h)
+        {
+            CurrentRemoteWidth = w;
+            CurrentRemoteHeight = h;
+            RemoteSizeChanged?.Invoke(w, h);
+        }
+
+        private string DescribeDisconnectReason(int reason)
+        {
+            switch (reason)
+            {
+                case 260:
+                case 516:
+                    return "Не удалось подключиться: компьютер недоступен или порт RDP закрыт.";
+                case 264:
+                    return "Превышено время ожидания подключения.";
+                case 2055:
+                case 2825:
+                    return "Ошибка входа (NLA): проверьте логин и пароль в профиле.";
+                case 2308:
+                    return "Соединение с удалённым ПК прервано.";
+                case 3334:
+                    return "Сессия была перехвачена другим подключением.";
+                default:
+                    try
+                    {
+                        string native = _client?.GetErrorDescription((uint)reason, 0);
+                        if (!string.IsNullOrWhiteSpace(native))
+                            return $"{native.Trim()} (код {reason})";
+                    }
+                    catch { }
+                    return $"Соединение закрыто (код {reason}).";
+            }
+        }
+
+        private static bool TryParseResolution(string text, out int w, out int h)
+        {
+            w = 0; h = 0;
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            string[] parts = text.ToLowerInvariant().Split('x');
+            if (parts.Length != 2) return false;
+            if (int.TryParse(parts[0].Trim(), out w) && int.TryParse(parts[1].Trim(), out h))
+            {
+                w = ClampEven(w);
+                h = ClampEven(h);
+                return w >= 640 && h >= 480;
+            }
+            return false;
+        }
+
+        private static int ClampEven(int value)
+        {
+            int clamped = Math.Max(200, Math.Min(8192, value));
+            return clamped & ~1;
+        }
+
+        private static void SafeCall(Action action)
+        {
+            try { action(); } catch { }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _resizeDebounceTimer.Dispose();
+                _postLoginResizeTimer.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        [ComVisible(true)]
+        [ClassInterface(ClassInterfaceType.None)]
+        public sealed class EventSink : IMsTscAxEvents
+        {
+            private readonly RdpHostControl _owner;
+
+            public EventSink(RdpHostControl owner)
+            {
+                _owner = owner;
+            }
+
+            public void OnConnecting() => _owner.HandleOnConnecting();
+            public void OnConnected() => _owner.HandleOnConnected();
+            public void OnLoginComplete() => _owner.HandleOnLoginComplete();
+            public void OnDisconnected(int discReason) => _owner.HandleOnDisconnected(discReason);
+            public void OnEnterFullScreenMode() { }
+            public void OnLeaveFullScreenMode() { }
+            public void OnFatalError(int errorCode) => _owner.HandleOnDisconnected(errorCode);
+            public void OnRemoteDesktopSizeChange(int width, int height) => _owner.HandleOnRemoteSizeChange(width, height);
+            public void OnConfirmClose(ref bool pfAllowClose) { pfAllowClose = true; }
+            public void OnAutoReconnecting(int disconnectReason, int attemptCount, ref int pContinueStatus)
+            {
+                pContinueStatus = 1; // autoReconnectContinueAutomatic
+                _owner.HandleOnAutoReconnecting(attemptCount);
+            }
+            public void OnLogonError(int lError) => _owner.HandleOnLogonError(lError);
+            public void OnAutoReconnected() => _owner.HandleOnAutoReconnected();
+        }
+    }
+}

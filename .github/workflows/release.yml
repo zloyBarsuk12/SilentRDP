@@ -1,0 +1,68 @@
+name: Build & Release SilentRDP
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 1.0.1). Leave empty to use VERSION file."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $v = "${{ github.ref_name }}".TrimStart('v', 'V')
+          } elseif (-not [string]::IsNullOrWhiteSpace("${{ inputs.version }}")) {
+            $v = "${{ inputs.version }}".TrimStart('v', 'V')
+          } else {
+            $v = (Get-Content VERSION -Raw).Trim()
+          }
+          echo "version=$v" >> $env:GITHUB_OUTPUT
+          echo "tag=v$v" >> $env:GITHUB_OUTPUT
+
+      - name: Build portable executable and installer
+        shell: pwsh
+        run: .\build.ps1 -Version "${{ steps.ver.outputs.version }}"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SilentRDP-${{ steps.ver.outputs.tag }}
+          path: |
+            dist/SilentRDP-Setup.exe
+            dist/SilentRDP.exe
+            dist/checksums.txt
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.ver.outputs.tag }}"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag dist/SilentRDP-Setup.exe dist/SilentRDP.exe dist/checksums.txt --clobber
+          } else {
+            gh release create $tag `
+              dist/SilentRDP-Setup.exe `
+              dist/SilentRDP.exe `
+              dist/checksums.txt `
+              --title "SilentRDP $tag" `
+              --generate-notes
+          }

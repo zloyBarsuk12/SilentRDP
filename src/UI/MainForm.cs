@@ -1,0 +1,530 @@
+using System;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using SilentRDP.Models;
+using SilentRDP.Rdp;
+using SilentRDP.Updater;
+
+namespace SilentRDP.UI
+{
+    public sealed class MainForm : Form
+    {
+        private const int TopResizeGrip = 6;
+        private const int CornerResizeGrip = 14;
+
+        private readonly AppConfig _config;
+        private readonly RdpHostControl _rdp;
+        private readonly Panel _statusBackdrop;
+        private readonly Label _lblStatusTitle;
+        private readonly Label _lblStatusDetail;
+        private readonly ModernButton _btnQuickConnect;
+        private readonly ModernButton _btnOpenProfiles;
+
+        private FloatingPillForm _pill;
+        private ProfilesOverlayForm _overlay;
+
+        private RdpProfile _currentProfile;
+        private UpdateInfo _availableUpdate;
+        private bool _isUpdating;
+        private bool _isFullscreen;
+        private Rectangle _restoreBounds;
+        private FormWindowState _restoreWindowState;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                if (!_isFullscreen)
+                {
+                    // Native resizable borderless window (like Chrome / VS Code / Windows Terminal)
+                    cp.Style |= NativeMethods.WS_THICKFRAME | NativeMethods.WS_MINIMIZEBOX | NativeMethods.WS_MAXIMIZEBOX | NativeMethods.WS_SYSMENU;
+                }
+                return cp;
+            }
+        }
+
+        public MainForm()
+        {
+            _config = ConfigStore.Load();
+
+            Text = "SilentRDP";
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            FormBorderStyle = FormBorderStyle.Sizable;
+            StartPosition = FormStartPosition.Manual;
+            BackColor = Theme.BgWindow;
+            MinimumSize = new Size(640, 420);
+            Padding = new Padding(2, TopResizeGrip, 2, 2);
+            DoubleBuffered = true;
+
+            RestoreSavedBounds();
+
+            // Status / Welcome backdrop shown when disconnected or connecting
+            _statusBackdrop = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Theme.BgWindow
+            };
+            _statusBackdrop.MouseDown += Backdrop_MouseDown;
+
+            var centerBox = new Panel
+            {
+                Size = new Size(460, 190),
+                BackColor = Theme.BgSurface,
+                Anchor = AnchorStyles.None
+            };
+            centerBox.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(Theme.Border, 1f))
+                    e.Graphics.DrawRectangle(pen, 0, 0, centerBox.Width - 1, centerBox.Height - 1);
+            };
+
+            _lblStatusTitle = new Label
+            {
+                Text = "SilentRDP",
+                Font = Theme.FontBold(14f),
+                ForeColor = Theme.TextPrimary,
+                Location = new Point(24, 24),
+                Size = new Size(412, 28),
+                TextAlign = ContentAlignment.MiddleCenter
+            };
+            _lblStatusDetail = new Label
+            {
+                Text = "Добавьте рабочий компьютер по IP для мгновенного подключения.",
+                Font = Theme.FontRegular(9.5f),
+                ForeColor = Theme.TextSecondary,
+                Location = new Point(24, 62),
+                Size = new Size(412, 46),
+                TextAlign = ContentAlignment.MiddleCenter
+            };
+
+            _btnQuickConnect = new ModernButton
+            {
+                Text = "Подключиться",
+                Size = new Size(156, 36),
+                Location = new Point(66, 126),
+                NormalColor = Theme.Primary,
+                HoverColor = Theme.PrimaryHover,
+                DrawBorder = false,
+                ForeColor = Color.White,
+                Font = Theme.FontMedium(9.5f)
+            };
+            _btnQuickConnect.Click += (s, e) =>
+            {
+                var target = _currentProfile ?? _config.GetLastOrFirstProfile();
+                if (target != null) ConnectToProfile(target);
+                else OpenProfilesOverlay();
+            };
+
+            _btnOpenProfiles = new ModernButton
+            {
+                Text = "⚙ Компьютеры",
+                Size = new Size(156, 36),
+                Location = new Point(236, 126),
+                NormalColor = Theme.BgCard,
+                HoverColor = Theme.BgHover,
+                BorderColor = Theme.Border
+            };
+            _btnOpenProfiles.Click += (s, e) => OpenProfilesOverlay();
+
+            centerBox.Controls.AddRange(new Control[] { _lblStatusTitle, _lblStatusDetail, _btnQuickConnect, _btnOpenProfiles });
+            _statusBackdrop.Controls.Add(centerBox);
+            _statusBackdrop.Resize += (s, e) =>
+            {
+                centerBox.Location = new Point((_statusBackdrop.Width - centerBox.Width) / 2, (_statusBackdrop.Height - centerBox.Height) / 2);
+            };
+
+            // Native Windows RDP ActiveX control (100% canvas)
+            _rdp = new RdpHostControl();
+            ((System.ComponentModel.ISupportInitialize)_rdp).BeginInit();
+            _rdp.Dock = DockStyle.Fill;
+            _rdp.Visible = true;
+            _rdp.StateChanged += Rdp_StateChanged;
+
+            Controls.Add(_rdp);
+            Controls.Add(_statusBackdrop);
+            ((System.ComponentModel.ISupportInitialize)_rdp).EndInit();
+            _statusBackdrop.BringToFront();
+
+            Load += MainForm_Load;
+            Shown += MainForm_Shown;
+            Move += (s, e) => SyncOverlays();
+            Resize += (s, e) => SyncOverlays();
+            ResizeEnd += (s, e) => _rdp.ScheduleResizeSync();
+            FormClosing += MainForm_FormClosing;
+        }
+
+        private void RestoreSavedBounds()
+        {
+            int w = Math.Max(640, _config.WindowWidth);
+            int h = Math.Max(420, _config.WindowHeight);
+            var screen = Screen.PrimaryScreen.WorkingArea;
+
+            if (_config.WindowX >= 0 && _config.WindowY >= 0)
+            {
+                var savedRect = new Rectangle(_config.WindowX, _config.WindowY, w, h);
+                bool visibleOnAnyScreen = false;
+                foreach (var sc in Screen.AllScreens)
+                {
+                    if (sc.WorkingArea.IntersectsWith(savedRect))
+                    {
+                        visibleOnAnyScreen = true;
+                        break;
+                    }
+                }
+                if (visibleOnAnyScreen)
+                {
+                    Bounds = savedRect;
+                }
+                else
+                {
+                    Bounds = new Rectangle(screen.Left + (screen.Width - w) / 2, screen.Top + (screen.Height - h) / 2, w, h);
+                }
+            }
+            else
+            {
+                Bounds = new Rectangle(screen.Left + (screen.Width - w) / 2, screen.Top + (screen.Height - h) / 2, w, h);
+            }
+
+            if (_config.WindowMaximized)
+            {
+                WindowState = FormWindowState.Maximized;
+            }
+        }
+
+        private void MainForm_Load(object sender, EventArgs e)
+        {
+            NativeMethods.ApplyDarkRoundedWindow(Handle, NativeMethods.DWMWCP_ROUND, Theme.Border);
+
+            _pill = new FloatingPillForm(this, _config.PinPill);
+            _pill.ScaleModeSelected += OnScaleModeSelected;
+            _pill.ProfileQuickSelected += ConnectToProfile;
+            _pill.ReconnectClicked += () =>
+            {
+                if (_currentProfile != null) ConnectToProfile(_currentProfile);
+                else OpenProfilesOverlay();
+            };
+            _pill.UpdateClicked += () =>
+            {
+                if (_availableUpdate != null)
+                {
+                    OpenProfilesOverlay();
+                    BeginSelfUpdate(_availableUpdate);
+                }
+            };
+            _pill.SettingsClicked += OpenProfilesOverlay;
+            _pill.PinToggled += pinned =>
+            {
+                _config.PinPill = pinned;
+                ConfigStore.Save(_config);
+            };
+            _pill.FullscreenToggled += ToggleFullscreen;
+            _pill.MinimizeClicked += () => WindowState = FormWindowState.Minimized;
+            _pill.CloseClicked += () => Close();
+
+            _overlay = new ProfilesOverlayForm(this, _config);
+            _overlay.ConnectRequested += ConnectToProfile;
+            _overlay.ConfigChanged += () => _pill.SetProfiles(_config.Profiles, _currentProfile?.Id);
+            _overlay.InstallUpdateRequested += BeginSelfUpdate;
+            _overlay.VisibleChanged += (s, ev) =>
+            {
+                if (_pill != null && !_pill.IsDisposed)
+                {
+                    _pill.Suppressed = _overlay.Visible;
+                    if (_overlay.Visible) _pill.Hide();
+                    else _pill.SyncToHost();
+                }
+            };
+        }
+
+        private void MainForm_Shown(object sender, EventArgs e)
+        {
+            _pill.SetProfiles(_config.Profiles, _config.LastProfileId);
+            _pill.SyncToHost();
+
+            var initial = _config.GetLastOrFirstProfile();
+            if (initial != null && _config.AutoConnectOnStartup)
+            {
+                ConnectToProfile(initial);
+            }
+            else if (initial == null)
+            {
+                OpenProfilesOverlay();
+            }
+            else
+            {
+                _currentProfile = initial;
+                _lblStatusTitle.Text = initial.DisplayTitle;
+                _lblStatusDetail.Text = $"{initial.EndpointText} — нажмите «Подключиться»";
+                _pill.UpdateState(RdpConnectionState.Disconnected, initial.DisplayTitle, initial.GetScaleMode(), _isFullscreen);
+            }
+
+            if (_config.CheckUpdatesOnStartup)
+            {
+                CheckUpdatesSilentlyAsync();
+            }
+        }
+
+        private async void CheckUpdatesSilentlyAsync()
+        {
+            try
+            {
+                await Task.Delay(3500);
+                if (IsDisposed) return;
+
+                var update = await GitHubUpdater.CheckForUpdateAsync();
+                if (IsDisposed || update == null) return;
+
+                _availableUpdate = update;
+                _pill?.SetUpdateAvailable(update.Version);
+                _overlay?.SetUpdateAvailable(update);
+            }
+            catch
+            {
+                // Never bother the user if offline or rate-limited
+            }
+        }
+
+        private async void BeginSelfUpdate(UpdateInfo update)
+        {
+            if (update == null || _isUpdating) return;
+            _isUpdating = true;
+            _overlay?.SetUpdateProgress("Загрузка 0%...", true);
+
+            try
+            {
+                string installerPath = await GitHubUpdater.DownloadInstallerAsync(update, pct =>
+                {
+                    if (!IsDisposed)
+                    {
+                        BeginInvoke(new Action(() => _overlay?.SetUpdateProgress($"Загрузка {pct}%...", true)));
+                    }
+                });
+
+                if (IsDisposed) return;
+
+                _overlay?.SetUpdateProgress("Перезапуск...", true);
+                _rdp.DisconnectSafe();
+                GitHubUpdater.LaunchInstallerForSelfUpdate(installerPath, Application.ExecutablePath);
+                Application.Exit();
+            }
+            catch (Exception ex)
+            {
+                _isUpdating = false;
+                if (!IsDisposed)
+                {
+                    _overlay?.SetUpdateProgress($"⬇ Обновить до v{update.Version}", false);
+                    _lblStatusDetail.Text = "Ошибка обновления: " + ex.Message;
+                }
+            }
+        }
+
+        private void ConnectToProfile(RdpProfile profile)
+        {
+            if (profile == null) return;
+
+            _currentProfile = profile;
+            _config.LastProfileId = profile.Id;
+            ConfigStore.Save(_config);
+
+            _pill.SetProfiles(_config.Profiles, _currentProfile.Id);
+            _pill.UpdateState(RdpConnectionState.Connecting, profile.DisplayTitle, profile.GetScaleMode(), _isFullscreen);
+            Text = $"SilentRDP — {profile.DisplayTitle}";
+
+            _rdp.Visible = true;
+            if (!_rdp.IsHandleCreated)
+            {
+                _rdp.CreateControl();
+            }
+            _rdp.ConnectProfile(profile);
+        }
+
+        private void OnScaleModeSelected(ScaleMode mode)
+        {
+            _rdp.SetScaleMode(mode);
+            if (_currentProfile != null)
+            {
+                _currentProfile.SetScaleMode(mode);
+                ConfigStore.Save(_config);
+            }
+            _pill.UpdateState(_rdp.ConnectionState, _currentProfile?.DisplayTitle ?? "Нет подключения", mode, _isFullscreen);
+        }
+
+        private void Rdp_StateChanged(RdpConnectionState state, string message)
+        {
+            bool showRdp = state == RdpConnectionState.Connecting ||
+                           state == RdpConnectionState.Connected ||
+                           state == RdpConnectionState.Reconnecting;
+            _rdp.Visible = showRdp;
+            _statusBackdrop.Visible = !showRdp;
+            if (!showRdp) _statusBackdrop.BringToFront();
+
+            _lblStatusTitle.Text = _currentProfile != null ? _currentProfile.DisplayTitle : "SilentRDP";
+            _lblStatusDetail.Text = message ?? "";
+            _btnQuickConnect.Enabled = state != RdpConnectionState.Connecting;
+
+            _pill?.UpdateState(state, _currentProfile?.DisplayTitle ?? "Нет подключения", _rdp.ScaleMode, _isFullscreen);
+            if (_overlay == null || !_overlay.Visible)
+            {
+                _pill?.SyncToHost();
+            }
+
+            if (state == RdpConnectionState.Connected)
+            {
+                _rdp.Focus();
+            }
+        }
+
+        private void OpenProfilesOverlay()
+        {
+            _overlay?.OpenForHost(_currentProfile?.Id);
+        }
+
+        private void ToggleFullscreen()
+        {
+            if (!_isFullscreen)
+            {
+                _restoreWindowState = WindowState;
+                _restoreBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+                _isFullscreen = true;
+                WindowState = FormWindowState.Normal;
+                FormBorderStyle = FormBorderStyle.None;
+                Padding = new Padding(0);
+                Bounds = Screen.FromControl(this).Bounds;
+            }
+            else
+            {
+                _isFullscreen = false;
+                FormBorderStyle = FormBorderStyle.Sizable;
+                Padding = new Padding(2, TopResizeGrip, 2, 2);
+                Bounds = _restoreBounds;
+                WindowState = _restoreWindowState;
+                NativeMethods.ApplyDarkRoundedWindow(Handle, NativeMethods.DWMWCP_ROUND, Theme.Border);
+            }
+
+            _pill?.UpdateState(_rdp.ConnectionState, _currentProfile?.DisplayTitle ?? "Нет подключения", _rdp.ScaleMode, _isFullscreen);
+            SyncOverlays();
+            _rdp.ScheduleResizeSync();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if (!_isFullscreen && WindowState == FormWindowState.Normal)
+            {
+                using (var pen = new Pen(Theme.Border, 1f))
+                {
+                    e.Graphics.DrawRectangle(pen, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+                }
+            }
+        }
+
+        private void SyncOverlays()
+        {
+            if (_overlay != null && _overlay.Visible)
+            {
+                _overlay.SyncBoundsToHost();
+            }
+            else
+            {
+                _pill?.SyncToHost();
+            }
+        }
+
+        private void Backdrop_MouseDown(object sender, MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left && !_isFullscreen)
+            {
+                NativeMethods.ReleaseCapture();
+                NativeMethods.SendMessage(Handle, NativeMethods.WM_NCLBUTTONDOWN, (IntPtr)NativeMethods.HTCAPTION, IntPtr.Zero);
+            }
+        }
+
+        private void MainForm_FormClosing(object sender, FormClosingEventArgs e)
+        {
+            if (_isFullscreen)
+            {
+                _config.WindowX = _restoreBounds.X;
+                _config.WindowY = _restoreBounds.Y;
+                _config.WindowWidth = _restoreBounds.Width;
+                _config.WindowHeight = _restoreBounds.Height;
+                _config.WindowMaximized = _restoreWindowState == FormWindowState.Maximized;
+            }
+            else
+            {
+                var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+                _config.WindowX = b.X;
+                _config.WindowY = b.Y;
+                _config.WindowWidth = b.Width;
+                _config.WindowHeight = b.Height;
+                _config.WindowMaximized = WindowState == FormWindowState.Maximized;
+            }
+            ConfigStore.Save(_config);
+            _rdp.DisconnectSafe();
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == NativeMethods.WM_NCCALCSIZE && m.WParam != IntPtr.Zero && !_isFullscreen)
+            {
+                var nccsp = (NativeMethods.NCCALCSIZE_PARAMS)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.NCCALCSIZE_PARAMS));
+                int borderX = NativeMethods.GetResizeBorderX(Handle);
+                int borderY = NativeMethods.GetResizeBorderY(Handle);
+
+                if (NativeMethods.IsZoomed(Handle))
+                {
+                    nccsp.rgrc0.Left += borderX;
+                    nccsp.rgrc0.Right -= borderX;
+                    nccsp.rgrc0.Top += borderY;
+                    nccsp.rgrc0.Bottom -= borderY;
+                }
+                else
+                {
+                    // Preserves Windows 10/11 native invisible 7-8px resize grips on Left, Right, and Bottom,
+                    // while removing the standard titlebar completely at the Top.
+                    nccsp.rgrc0.Left += borderX;
+                    nccsp.rgrc0.Right -= borderX;
+                    nccsp.rgrc0.Bottom -= borderY;
+                }
+
+                Marshal.StructureToPtr(nccsp, m.LParam, false);
+                m.Result = IntPtr.Zero;
+                return;
+            }
+
+            if (m.Msg == NativeMethods.WM_NCHITTEST && !_isFullscreen && !NativeMethods.IsZoomed(Handle))
+            {
+                base.WndProc(ref m);
+
+                // Keep Windows native HTLEFT/HTRIGHT/HTBOTTOM/HTBOTTOMLEFT/HTBOTTOMRIGHT when hit on outer DWM frame
+                if (m.Result != (IntPtr)NativeMethods.HTCLIENT)
+                {
+                    return;
+                }
+
+                int screenX = unchecked((short)((long)m.LParam & 0xFFFF));
+                int screenY = unchecked((short)(((long)m.LParam >> 16) & 0xFFFF));
+                Point pt = PointToClient(new Point(screenX, screenY));
+
+                bool top = pt.Y <= TopResizeGrip;
+                bool bottom = pt.Y >= ClientSize.Height - 4;
+                bool left = pt.X <= 4;
+                bool right = pt.X >= ClientSize.Width - 4;
+
+                if (top && pt.X <= CornerResizeGrip) { m.Result = (IntPtr)NativeMethods.HTTOPLEFT; return; }
+                if (top && pt.X >= ClientSize.Width - CornerResizeGrip) { m.Result = (IntPtr)NativeMethods.HTTOPRIGHT; return; }
+                if (bottom && pt.X <= CornerResizeGrip) { m.Result = (IntPtr)NativeMethods.HTBOTTOMLEFT; return; }
+                if (bottom && pt.X >= ClientSize.Width - CornerResizeGrip) { m.Result = (IntPtr)NativeMethods.HTBOTTOMRIGHT; return; }
+                if (top) { m.Result = (IntPtr)NativeMethods.HTTOP; return; }
+                if (left) { m.Result = (IntPtr)NativeMethods.HTLEFT; return; }
+                if (right) { m.Result = (IntPtr)NativeMethods.HTRIGHT; return; }
+                if (bottom) { m.Result = (IntPtr)NativeMethods.HTBOTTOM; return; }
+                return;
+            }
+
+            base.WndProc(ref m);
+        }
+    }
+}
