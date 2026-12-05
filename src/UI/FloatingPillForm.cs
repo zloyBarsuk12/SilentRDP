@@ -129,12 +129,19 @@ namespace SilentRDP.UI
             _btnSettings = CreateIconBtn("⚙", "Компьютеры и настройки");
             _btnSettings.Click += (s, e) => SettingsClicked?.Invoke();
 
-            _btnPin = CreateIconBtn("📌", "Закрепить панель / автоскрытие");
+            _btnPin = CreateIconBtn("📌", "Вернуть верхнюю шапку / закрепить панель");
             _btnPin.Click += (s, e) =>
             {
-                _pinned = !_pinned;
-                UpdatePinVisual();
-                PinToggled?.Invoke(_pinned);
+                if (_isFullscreen)
+                {
+                    _pinned = !_pinned;
+                    UpdatePinVisual();
+                    PinToggled?.Invoke(_pinned);
+                }
+                else
+                {
+                    PinToggled?.Invoke(true);
+                }
             };
 
             _btnFullscreen = CreateIconBtn("⛶", "Во весь экран / обычное окно");
@@ -200,7 +207,7 @@ namespace SilentRDP.UI
 
         private void LayoutControls()
         {
-            int x = 26; // Room for drag grip + status dot
+            int x = 44; // Room for status dot + explicit drag grip (⋮⋮)
             const int y = 6;
 
             _btnProfile.Location = new Point(x, y);
@@ -457,10 +464,19 @@ namespace SilentRDP.UI
                 g.DrawPath(pen, path);
             }
 
-            // Status dot on the left
+            // Status dot + subtle drag grip dots on the left
             using (var dot = new SolidBrush(dotColor))
             {
                 g.FillEllipse(dot, 12, Height / 2 - 4, 8, 8);
+            }
+            using (var grip = new SolidBrush(Theme.TextMuted))
+            {
+                for (int row = 0; row < 3; row++)
+                {
+                    int gy = 11 + row * 6;
+                    g.FillEllipse(grip, 27, gy, 2, 2);
+                    g.FillEllipse(grip, 33, gy, 2, 2);
+                }
             }
         }
 

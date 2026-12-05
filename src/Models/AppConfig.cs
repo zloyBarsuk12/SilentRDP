@@ -123,6 +123,9 @@ namespace SilentRDP.Models
         [DataMember]
         public bool PinPill { get; set; } = false;
 
+        [DataMember]
+        public bool AutoHideTitleBar { get; set; } = false;
+
         [OnDeserializing]
         private void OnDeserializing(StreamingContext context)
         {

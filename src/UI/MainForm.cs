@@ -11,10 +11,11 @@ namespace SilentRDP.UI
 {
     public sealed class MainForm : Form
     {
-        private const int TopResizeGrip = 6;
+        private const int TopResizeGrip = 5;
         private const int CornerResizeGrip = 14;
 
         private readonly AppConfig _config;
+        private readonly TitleBarPanel _titleBar;
         private readonly RdpHostControl _rdp;
         private readonly Panel _statusBackdrop;
         private readonly Label _lblStatusTitle;
@@ -56,12 +57,35 @@ namespace SilentRDP.UI
             StartPosition = FormStartPosition.Manual;
             BackColor = Theme.BgWindow;
             MinimumSize = new Size(640, 420);
-            Padding = new Padding(2, TopResizeGrip, 2, 2);
+            Padding = new Padding(1, 0, 1, 1);
             DoubleBuffered = true;
 
             RestoreSavedBounds();
 
-            // Status / Welcome backdrop shown when disconnected or connecting
+            // Compact 30px integrated top titlebar (used in windowed mode; entire middle drags natively!)
+            _titleBar = new TitleBarPanel();
+            _titleBar.ScaleModeSelected += OnScaleModeSelected;
+            _titleBar.ProfileQuickSelected += ConnectToProfile;
+            _titleBar.ReconnectClicked += () =>
+            {
+                if (_currentProfile != null) ConnectToProfile(_currentProfile);
+                else OpenProfilesOverlay();
+            };
+            _titleBar.UpdateClicked += TriggerAvailableUpdate;
+            _titleBar.SettingsClicked += OpenProfilesOverlay;
+            _titleBar.HideBarClicked += () =>
+            {
+                _config.AutoHideTitleBar = true;
+                ConfigStore.Save(_config);
+                ApplyChromeMode();
+                _rdp.ScheduleResizeSync();
+            };
+            _titleBar.FullscreenToggled += ToggleFullscreen;
+            _titleBar.MinimizeClicked += () => WindowState = FormWindowState.Minimized;
+            _titleBar.MaximizeToggled += ToggleMaximize;
+            _titleBar.CloseClicked += () => Close();
+
+            // Status / Welcome backdrop shown when disconnected
             _statusBackdrop = new Panel
             {
                 Dock = DockStyle.Fill,
@@ -136,22 +160,28 @@ namespace SilentRDP.UI
                 centerBox.Location = new Point((_statusBackdrop.Width - centerBox.Width) / 2, (_statusBackdrop.Height - centerBox.Height) / 2);
             };
 
-            // Native Windows RDP ActiveX control (100% canvas)
+            // Native Windows RDP ActiveX control (fills remaining area strictly below _titleBar)
             _rdp = new RdpHostControl();
             ((System.ComponentModel.ISupportInitialize)_rdp).BeginInit();
             _rdp.Dock = DockStyle.Fill;
             _rdp.Visible = true;
             _rdp.StateChanged += Rdp_StateChanged;
 
+            // WinForms docks bottom-most Z-order controls first: add Fill controls first, Top bar last!
             Controls.Add(_rdp);
             Controls.Add(_statusBackdrop);
+            Controls.Add(_titleBar);
             ((System.ComponentModel.ISupportInitialize)_rdp).EndInit();
             _statusBackdrop.BringToFront();
 
             Load += MainForm_Load;
             Shown += MainForm_Shown;
             Move += (s, e) => SyncOverlays();
-            Resize += (s, e) => SyncOverlays();
+            Resize += (s, e) =>
+            {
+                UpdateChromeState();
+                SyncOverlays();
+            };
             ResizeEnd += (s, e) => _rdp.ScheduleResizeSync();
             FormClosing += MainForm_FormClosing;
         }
@@ -206,19 +236,23 @@ namespace SilentRDP.UI
                 if (_currentProfile != null) ConnectToProfile(_currentProfile);
                 else OpenProfilesOverlay();
             };
-            _pill.UpdateClicked += () =>
-            {
-                if (_availableUpdate != null)
-                {
-                    OpenProfilesOverlay();
-                    BeginSelfUpdate(_availableUpdate);
-                }
-            };
+            _pill.UpdateClicked += TriggerAvailableUpdate;
             _pill.SettingsClicked += OpenProfilesOverlay;
             _pill.PinToggled += pinned =>
             {
-                _config.PinPill = pinned;
-                ConfigStore.Save(_config);
+                if (_isFullscreen)
+                {
+                    _config.PinPill = pinned;
+                    ConfigStore.Save(_config);
+                }
+                else
+                {
+                    // In windowed mode, clicking 📌 on the pill restores the integrated 30px titlebar
+                    _config.AutoHideTitleBar = false;
+                    ConfigStore.Save(_config);
+                    ApplyChromeMode();
+                    _rdp.ScheduleResizeSync();
+                }
             };
             _pill.FullscreenToggled += ToggleFullscreen;
             _pill.MinimizeClicked += () => WindowState = FormWindowState.Minimized;
@@ -226,23 +260,17 @@ namespace SilentRDP.UI
 
             _overlay = new ProfilesOverlayForm(this, _config);
             _overlay.ConnectRequested += ConnectToProfile;
-            _overlay.ConfigChanged += () => _pill.SetProfiles(_config.Profiles, _currentProfile?.Id);
+            _overlay.ConfigChanged += SyncProfileLists;
             _overlay.InstallUpdateRequested += BeginSelfUpdate;
-            _overlay.VisibleChanged += (s, ev) =>
-            {
-                if (_pill != null && !_pill.IsDisposed)
-                {
-                    _pill.Suppressed = _overlay.Visible;
-                    if (_overlay.Visible) _pill.Hide();
-                    else _pill.SyncToHost();
-                }
-            };
+            _overlay.VisibleChanged += (s, ev) => ApplyChromeMode();
+
+            ApplyChromeMode();
         }
 
         private void MainForm_Shown(object sender, EventArgs e)
         {
-            _pill.SetProfiles(_config.Profiles, _config.LastProfileId);
-            _pill.SyncToHost();
+            SyncProfileLists();
+            ApplyChromeMode();
 
             var initial = _config.GetLastOrFirstProfile();
             if (initial != null && _config.AutoConnectOnStartup)
@@ -258,12 +286,54 @@ namespace SilentRDP.UI
                 _currentProfile = initial;
                 _lblStatusTitle.Text = initial.DisplayTitle;
                 _lblStatusDetail.Text = $"{initial.EndpointText} — нажмите «Подключиться»";
-                _pill.UpdateState(RdpConnectionState.Disconnected, initial.DisplayTitle, initial.GetScaleMode(), _isFullscreen);
+                UpdateChromeState();
             }
 
             if (_config.CheckUpdatesOnStartup)
             {
                 CheckUpdatesSilentlyAsync();
+            }
+        }
+
+        private void ApplyChromeMode()
+        {
+            bool useIntegratedBar = !_isFullscreen && !_config.AutoHideTitleBar;
+            _titleBar.Visible = useIntegratedBar;
+
+            Padding = _isFullscreen
+                ? new Padding(0)
+                : (useIntegratedBar ? new Padding(1, 0, 1, 1) : new Padding(2, TopResizeGrip + 1, 2, 2));
+
+            if (_pill != null && !_pill.IsDisposed)
+            {
+                bool overlayOpen = _overlay != null && _overlay.Visible;
+                _pill.Suppressed = useIntegratedBar || overlayOpen;
+                if (_pill.Suppressed) _pill.Hide();
+                else _pill.SyncToHost();
+            }
+        }
+
+        private void SyncProfileLists()
+        {
+            string activeId = _currentProfile?.Id ?? _config.LastProfileId;
+            _titleBar?.SetProfiles(_config.Profiles, activeId);
+            _pill?.SetProfiles(_config.Profiles, activeId);
+        }
+
+        private void UpdateChromeState()
+        {
+            string title = _currentProfile?.DisplayTitle ?? "Нет подключения";
+            ScaleMode mode = _currentProfile != null ? _currentProfile.GetScaleMode() : _rdp.ScaleMode;
+            _titleBar?.UpdateState(_rdp.ConnectionState, title, mode, WindowState == FormWindowState.Maximized);
+            _pill?.UpdateState(_rdp.ConnectionState, title, mode, _isFullscreen);
+        }
+
+        private void TriggerAvailableUpdate()
+        {
+            if (_availableUpdate != null)
+            {
+                OpenProfilesOverlay();
+                BeginSelfUpdate(_availableUpdate);
             }
         }
 
@@ -278,6 +348,7 @@ namespace SilentRDP.UI
                 if (IsDisposed || update == null) return;
 
                 _availableUpdate = update;
+                _titleBar?.SetUpdateAvailable(update.Version);
                 _pill?.SetUpdateAvailable(update.Version);
                 _overlay?.SetUpdateAvailable(update);
             }
@@ -329,9 +400,10 @@ namespace SilentRDP.UI
             _config.LastProfileId = profile.Id;
             ConfigStore.Save(_config);
 
-            _pill.SetProfiles(_config.Profiles, _currentProfile.Id);
-            _pill.UpdateState(RdpConnectionState.Connecting, profile.DisplayTitle, profile.GetScaleMode(), _isFullscreen);
+            SyncProfileLists();
             Text = $"SilentRDP — {profile.DisplayTitle}";
+            _titleBar.UpdateState(RdpConnectionState.Connecting, profile.DisplayTitle, profile.GetScaleMode(), WindowState == FormWindowState.Maximized);
+            _pill.UpdateState(RdpConnectionState.Connecting, profile.DisplayTitle, profile.GetScaleMode(), _isFullscreen);
 
             _rdp.Visible = true;
             if (!_rdp.IsHandleCreated)
@@ -349,7 +421,7 @@ namespace SilentRDP.UI
                 _currentProfile.SetScaleMode(mode);
                 ConfigStore.Save(_config);
             }
-            _pill.UpdateState(_rdp.ConnectionState, _currentProfile?.DisplayTitle ?? "Нет подключения", mode, _isFullscreen);
+            UpdateChromeState();
         }
 
         private void Rdp_StateChanged(RdpConnectionState state, string message)
@@ -365,11 +437,8 @@ namespace SilentRDP.UI
             _lblStatusDetail.Text = message ?? "";
             _btnQuickConnect.Enabled = state != RdpConnectionState.Connecting;
 
-            _pill?.UpdateState(state, _currentProfile?.DisplayTitle ?? "Нет подключения", _rdp.ScaleMode, _isFullscreen);
-            if (_overlay == null || !_overlay.Visible)
-            {
-                _pill?.SyncToHost();
-            }
+            UpdateChromeState();
+            ApplyChromeMode();
 
             if (state == RdpConnectionState.Connected)
             {
@@ -382,6 +451,18 @@ namespace SilentRDP.UI
             _overlay?.OpenForHost(_currentProfile?.Id);
         }
 
+        private void ToggleMaximize()
+        {
+            if (_isFullscreen)
+            {
+                ToggleFullscreen();
+                return;
+            }
+            WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
+            UpdateChromeState();
+            _rdp.ScheduleResizeSync();
+        }
+
         private void ToggleFullscreen()
         {
             if (!_isFullscreen)
@@ -391,20 +472,20 @@ namespace SilentRDP.UI
                 _isFullscreen = true;
                 WindowState = FormWindowState.Normal;
                 FormBorderStyle = FormBorderStyle.None;
-                Padding = new Padding(0);
+                ApplyChromeMode();
                 Bounds = Screen.FromControl(this).Bounds;
             }
             else
             {
                 _isFullscreen = false;
                 FormBorderStyle = FormBorderStyle.Sizable;
-                Padding = new Padding(2, TopResizeGrip, 2, 2);
+                ApplyChromeMode();
                 Bounds = _restoreBounds;
                 WindowState = _restoreWindowState;
                 NativeMethods.ApplyDarkRoundedWindow(Handle, NativeMethods.DWMWCP_ROUND, Theme.Border);
             }
 
-            _pill?.UpdateState(_rdp.ConnectionState, _currentProfile?.DisplayTitle ?? "Нет подключения", _rdp.ScaleMode, _isFullscreen);
+            UpdateChromeState();
             SyncOverlays();
             _rdp.ScheduleResizeSync();
         }
@@ -427,9 +508,9 @@ namespace SilentRDP.UI
             {
                 _overlay.SyncBoundsToHost();
             }
-            else
+            else if (_pill != null && !_pill.Suppressed)
             {
-                _pill?.SyncToHost();
+                _pill.SyncToHost();
             }
         }
 
@@ -483,7 +564,7 @@ namespace SilentRDP.UI
                 else
                 {
                     // Preserves Windows 10/11 native invisible 7-8px resize grips on Left, Right, and Bottom,
-                    // while removing the standard titlebar completely at the Top.
+                    // while removing the standard OS titlebar at the Top.
                     nccsp.rgrc0.Left += borderX;
                     nccsp.rgrc0.Right -= borderX;
                     nccsp.rgrc0.Bottom -= borderY;
@@ -494,7 +575,7 @@ namespace SilentRDP.UI
                 return;
             }
 
-            if (m.Msg == NativeMethods.WM_NCHITTEST && !_isFullscreen && !NativeMethods.IsZoomed(Handle))
+            if (m.Msg == NativeMethods.WM_NCHITTEST && !_isFullscreen)
             {
                 base.WndProc(ref m);
 
@@ -507,20 +588,32 @@ namespace SilentRDP.UI
                 int screenX = unchecked((short)((long)m.LParam & 0xFFFF));
                 int screenY = unchecked((short)(((long)m.LParam >> 16) & 0xFFFF));
                 Point pt = PointToClient(new Point(screenX, screenY));
+                bool zoomed = NativeMethods.IsZoomed(Handle);
 
-                bool top = pt.Y <= TopResizeGrip;
-                bool bottom = pt.Y >= ClientSize.Height - 4;
-                bool left = pt.X <= 4;
-                bool right = pt.X >= ClientSize.Width - 4;
+                if (!zoomed)
+                {
+                    bool top = pt.Y <= TopResizeGrip;
+                    bool bottom = pt.Y >= ClientSize.Height - 4;
+                    bool left = pt.X <= 4;
+                    bool right = pt.X >= ClientSize.Width - 4;
 
-                if (top && pt.X <= CornerResizeGrip) { m.Result = (IntPtr)NativeMethods.HTTOPLEFT; return; }
-                if (top && pt.X >= ClientSize.Width - CornerResizeGrip) { m.Result = (IntPtr)NativeMethods.HTTOPRIGHT; return; }
-                if (bottom && pt.X <= CornerResizeGrip) { m.Result = (IntPtr)NativeMethods.HTBOTTOMLEFT; return; }
-                if (bottom && pt.X >= ClientSize.Width - CornerResizeGrip) { m.Result = (IntPtr)NativeMethods.HTBOTTOMRIGHT; return; }
-                if (top) { m.Result = (IntPtr)NativeMethods.HTTOP; return; }
-                if (left) { m.Result = (IntPtr)NativeMethods.HTLEFT; return; }
-                if (right) { m.Result = (IntPtr)NativeMethods.HTRIGHT; return; }
-                if (bottom) { m.Result = (IntPtr)NativeMethods.HTBOTTOM; return; }
+                    if (top && pt.X <= CornerResizeGrip) { m.Result = (IntPtr)NativeMethods.HTTOPLEFT; return; }
+                    if (top && pt.X >= ClientSize.Width - CornerResizeGrip) { m.Result = (IntPtr)NativeMethods.HTTOPRIGHT; return; }
+                    if (bottom && pt.X <= CornerResizeGrip) { m.Result = (IntPtr)NativeMethods.HTBOTTOMLEFT; return; }
+                    if (bottom && pt.X >= ClientSize.Width - CornerResizeGrip) { m.Result = (IntPtr)NativeMethods.HTBOTTOMRIGHT; return; }
+                    if (top) { m.Result = (IntPtr)NativeMethods.HTTOP; return; }
+                    if (left) { m.Result = (IntPtr)NativeMethods.HTLEFT; return; }
+                    if (right) { m.Result = (IntPtr)NativeMethods.HTRIGHT; return; }
+                    if (bottom) { m.Result = (IntPtr)NativeMethods.HTBOTTOM; return; }
+                }
+
+                // Entire empty middle of the integrated 30px titlebar acts as native HTCAPTION (drag, double-click, Aero Snap)
+                if (_titleBar.Visible && pt.Y < TitleBarPanel.BarHeight)
+                {
+                    m.Result = (IntPtr)NativeMethods.HTCAPTION;
+                    return;
+                }
+
                 return;
             }
 
