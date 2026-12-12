@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Globalization;
 using System.Windows.Forms;
 
 namespace SilentRDP.UI
@@ -26,10 +28,28 @@ namespace SilentRDP.UI
         public static readonly Color TextSecondary = Color.FromArgb(148, 163, 184);
         public static readonly Color TextMuted = Color.FromArgb(100, 116, 139);
 
-        public static Font FontRegular(float size = 9.5f) => new Font("Segoe UI", size, FontStyle.Regular);
-        public static Font FontMedium(float size = 9.5f) => new Font("Segoe UI Semibold", size, FontStyle.Regular);
-        public static Font FontBold(float size = 10f) => new Font("Segoe UI", size, FontStyle.Bold);
-        public static Font FontMono(float size = 9f) => new Font("Consolas", size, FontStyle.Regular);
+        private static readonly Dictionary<string, Font> FontCache = new Dictionary<string, Font>();
+
+        private static Font GetCachedFont(string family, float size, FontStyle style)
+        {
+            string key = string.Concat(family, "|", size.ToString("F2", CultureInfo.InvariantCulture), "|", (int)style);
+            lock (FontCache)
+            {
+                Font cached;
+                if (FontCache.TryGetValue(key, out cached) && cached != null)
+                {
+                    return cached;
+                }
+                var created = new Font(family, size, style);
+                FontCache[key] = created;
+                return created;
+            }
+        }
+
+        public static Font FontRegular(float size = 9.5f) => GetCachedFont("Segoe UI", size, FontStyle.Regular);
+        public static Font FontMedium(float size = 9.5f) => GetCachedFont("Segoe UI Semibold", size, FontStyle.Regular);
+        public static Font FontBold(float size = 10f) => GetCachedFont("Segoe UI", size, FontStyle.Bold);
+        public static Font FontMono(float size = 9f) => GetCachedFont("Consolas", size, FontStyle.Regular);
 
         public static GraphicsPath CreateRoundedRect(Rectangle bounds, int radius)
         {

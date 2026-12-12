@@ -6,11 +6,29 @@ namespace SilentRDP
 {
     internal static class NativeMethods
     {
-        public const int WM_NCHITTEST = 0x0084;
-        public const int WM_NCLBUTTONDOWN = 0x00A1;
-        public const int WM_NCCALCSIZE = 0x0083;
+        public const int WM_SETTEXT = 0x000C;
         public const int WM_GETMINMAXINFO = 0x0024;
+        public const int WM_SETICON = 0x0080;
+        public const int WM_NCCALCSIZE = 0x0083;
+        public const int WM_NCHITTEST = 0x0084;
+        public const int WM_NCPAINT = 0x0085;
+        public const int WM_NCACTIVATE = 0x0086;
+        public const int WM_NCLBUTTONDOWN = 0x00A1;
+        public const int WM_SYSCOMMAND = 0x0112;
         public const int WM_DPICHANGED = 0x02E0;
+        public const int WM_DWMCOMPOSITIONCHANGED = 0x031E;
+
+        public const int SC_MINIMIZE = 0xF020;
+        public const int SC_MAXIMIZE = 0xF030;
+        public const int SC_RESTORE = 0xF120;
+
+        public const uint SWP_NOSIZE = 0x0001;
+        public const uint SWP_NOMOVE = 0x0002;
+        public const uint SWP_NOZORDER = 0x0004;
+        public const uint SWP_NOACTIVATE = 0x0010;
+        public const uint SWP_FRAMECHANGED = 0x0020;
+
+        public const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
 
         public const int HTCLIENT = 1;
         public const int HTCAPTION = 2;
@@ -80,6 +98,24 @@ namespace SilentRDP
             public POINT ptMaxTrackSize;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MARGINS
+        {
+            public int cxLeftWidth;
+            public int cxRightWidth;
+            public int cyTopHeight;
+            public int cyBottomHeight;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MONITORINFO
+        {
+            public int cbSize;
+            public RECT rcMonitor;
+            public RECT rcWork;
+            public uint dwFlags;
+        }
+
         [DllImport("user32.dll")]
         public static extern bool ReleaseCapture();
 
@@ -101,8 +137,20 @@ namespace SilentRDP
         [DllImport("user32.dll")]
         public static extern bool IsZoomed(IntPtr hWnd);
 
+        [DllImport("user32.dll")]
+        public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        public static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
         [DllImport("dwmapi.dll")]
         public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmExtendFrameIntoClientArea(IntPtr hWnd, ref MARGINS pMarInset);
 
         [DllImport("gdi32.dll")]
         public static extern IntPtr CreateRoundRectRgn(int nLeftRect, int nTopRect, int nRightRect, int nBottomRect, int nWidthEllipse, int nHeightEllipse);
@@ -156,6 +204,55 @@ namespace SilentRDP
             catch
             {
                 // Older Windows versions ignore unsupported DWM attributes.
+            }
+        }
+
+        public static void ExtendFrameIntoClientArea(IntPtr hwnd, int left, int right, int top, int bottom)
+        {
+            try
+            {
+                var margins = new MARGINS
+                {
+                    cxLeftWidth = left,
+                    cxRightWidth = right,
+                    cyTopHeight = top,
+                    cyBottomHeight = bottom
+                };
+                DwmExtendFrameIntoClientArea(hwnd, ref margins);
+            }
+            catch
+            {
+                // Ignore if DWM composition is unavailable.
+            }
+        }
+
+        public static void RefreshNonClientFrame(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            try
+            {
+                SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            }
+            catch { }
+        }
+
+        public static bool IsMonitorAutoHideTaskbar(IntPtr hwnd)
+        {
+            try
+            {
+                IntPtr hMon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                if (hMon == IntPtr.Zero) return false;
+                var mi = new MONITORINFO { cbSize = Marshal.SizeOf(typeof(MONITORINFO)) };
+                if (!GetMonitorInfo(hMon, ref mi)) return false;
+                return mi.rcWork.Left == mi.rcMonitor.Left &&
+                       mi.rcWork.Top == mi.rcMonitor.Top &&
+                       mi.rcWork.Right == mi.rcMonitor.Right &&
+                       mi.rcWork.Bottom == mi.rcMonitor.Bottom;
+            }
+            catch
+            {
+                return false;
             }
         }
 

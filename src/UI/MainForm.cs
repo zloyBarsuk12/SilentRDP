@@ -16,6 +16,7 @@ namespace SilentRDP.UI
 
         private readonly AppConfig _config;
         private readonly TitleBarPanel _titleBar;
+        private readonly Panel _viewportPanel;
         private readonly RdpHostControl _rdp;
         private readonly Panel _statusBackdrop;
         private readonly Label _lblStatusTitle;
@@ -31,7 +32,10 @@ namespace SilentRDP.UI
         private bool _isUpdating;
         private bool _isFullscreen;
         private Rectangle _restoreBounds;
+        private Rectangle _trackedNormalBounds;
+        private bool _restoringFromMaximized;
         private FormWindowState _restoreWindowState;
+        private FormWindowState _lastAppliedWindowState = FormWindowState.Normal;
 
         protected override CreateParams CreateParams
         {
@@ -59,6 +63,7 @@ namespace SilentRDP.UI
             MinimumSize = new Size(640, 420);
             Padding = new Padding(1, 0, 1, 1);
             DoubleBuffered = true;
+            SetStyle(ControlStyles.ResizeRedraw, true);
 
             RestoreSavedBounds();
 
@@ -81,7 +86,7 @@ namespace SilentRDP.UI
                 _rdp.ScheduleResizeSync();
             };
             _titleBar.FullscreenToggled += ToggleFullscreen;
-            _titleBar.MinimizeClicked += () => WindowState = FormWindowState.Minimized;
+            _titleBar.MinimizeClicked += MinimizeWindowNative;
             _titleBar.MaximizeToggled += ToggleMaximize;
             _titleBar.CloseClicked += () => Close();
 
@@ -160,29 +165,76 @@ namespace SilentRDP.UI
                 centerBox.Location = new Point((_statusBackdrop.Width - centerBox.Width) / 2, (_statusBackdrop.Height - centerBox.Height) / 2);
             };
 
-            // Native Windows RDP ActiveX control (fills remaining area strictly below _titleBar)
+            // Native Windows RDP ActiveX control isolated inside _viewportPanel so mstscax.dll's
+            // IOleInPlaceSite::OnPosRectChange can NEVER shift its HWND over _titleBar (Y = 0..30)!
+            _viewportPanel = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Theme.BgWindow,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
+            };
+
             _rdp = new RdpHostControl();
             ((System.ComponentModel.ISupportInitialize)_rdp).BeginInit();
             _rdp.Dock = DockStyle.Fill;
             _rdp.Visible = true;
             _rdp.StateChanged += Rdp_StateChanged;
 
-            // WinForms docks bottom-most Z-order controls first: add Fill controls first, Top bar last!
-            Controls.Add(_rdp);
-            Controls.Add(_statusBackdrop);
+            _viewportPanel.Controls.Add(_rdp);
+            _viewportPanel.Controls.Add(_statusBackdrop);
+
+            // WinForms lays out docked controls from highest Controls index down to 0:
+            // _titleBar (index 1, DockStyle.Top) claims top 30px first; _viewportPanel (index 0, DockStyle.Fill) gets the rest.
+            Controls.Add(_viewportPanel);
             Controls.Add(_titleBar);
             ((System.ComponentModel.ISupportInitialize)_rdp).EndInit();
             _statusBackdrop.BringToFront();
 
             Load += MainForm_Load;
             Shown += MainForm_Shown;
-            Move += (s, e) => SyncOverlays();
+            Activated += (s, e) =>
+            {
+                if (_titleBar.Visible) _titleBar.Invalidate(true);
+            };
+            Move += (s, e) =>
+            {
+                if (!_isFullscreen && WindowState == FormWindowState.Normal)
+                {
+                    _trackedNormalBounds = Bounds;
+                }
+                SyncOverlays();
+            };
             Resize += (s, e) =>
             {
+                bool wasMaximized = _lastAppliedWindowState == FormWindowState.Maximized;
+                if (WindowState != _lastAppliedWindowState)
+                {
+                    _lastAppliedWindowState = WindowState;
+                    if (wasMaximized && WindowState == FormWindowState.Normal && !_isFullscreen)
+                    {
+                        _restoringFromMaximized = true;
+                        BeginInvoke(new Action(() => _restoringFromMaximized = false));
+                    }
+                    ApplyChromeMode();
+                }
+
+                if (_restoringFromMaximized && !_isFullscreen && WindowState == FormWindowState.Normal &&
+                    _trackedNormalBounds.Width >= MinimumSize.Width && _trackedNormalBounds.Height >= MinimumSize.Height)
+                {
+                    if (Bounds != _trackedNormalBounds)
+                    {
+                        Bounds = _trackedNormalBounds;
+                    }
+                }
+                else if (!_isFullscreen && WindowState == FormWindowState.Normal)
+                {
+                    _trackedNormalBounds = Bounds;
+                }
                 UpdateChromeState();
                 SyncOverlays();
             };
-            ResizeEnd += (s, e) => _rdp.ScheduleResizeSync();
+            ResizeEnd += (s, e) => _rdp.ScheduleResizeSync(userInitiated: true);
             FormClosing += MainForm_FormClosing;
         }
 
@@ -218,15 +270,44 @@ namespace SilentRDP.UI
                 Bounds = new Rectangle(screen.Left + (screen.Width - w) / 2, screen.Top + (screen.Height - h) / 2, w, h);
             }
 
+            _trackedNormalBounds = Bounds;
+
             if (_config.WindowMaximized)
             {
                 WindowState = FormWindowState.Maximized;
             }
         }
 
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            ApplyWindowFrameAttributes();
+        }
+
+        private void ApplyWindowFrameAttributes()
+        {
+            if (!IsHandleCreated) return;
+
+            if (_isFullscreen)
+            {
+                NativeMethods.ExtendFrameIntoClientArea(Handle, 0, 0, 0, 0);
+                NativeMethods.ApplyDarkRoundedWindow(Handle, NativeMethods.DWMWCP_DONOTROUND, null);
+            }
+            else
+            {
+                NativeMethods.ApplyDarkRoundedWindow(Handle, NativeMethods.DWMWCP_ROUND, Theme.Border);
+                // 1px top DWM margin keeps native shadow, snap, and prevents legacy GDI non-client titlebar overpaint
+                NativeMethods.ExtendFrameIntoClientArea(Handle, 0, 0, 1, 0);
+                NativeMethods.RefreshNonClientFrame(Handle);
+            }
+
+            _titleBar?.ApplyDpi(NativeMethods.GetWindowDpiSafe(Handle));
+        }
+
         private void MainForm_Load(object sender, EventArgs e)
         {
-            NativeMethods.ApplyDarkRoundedWindow(Handle, NativeMethods.DWMWCP_ROUND, Theme.Border);
+            _lastAppliedWindowState = WindowState;
+            ApplyWindowFrameAttributes();
 
             _pill = new FloatingPillForm(this, _config.PinPill);
             _pill.ScaleModeSelected += OnScaleModeSelected;
@@ -255,7 +336,7 @@ namespace SilentRDP.UI
                 }
             };
             _pill.FullscreenToggled += ToggleFullscreen;
-            _pill.MinimizeClicked += () => WindowState = FormWindowState.Minimized;
+            _pill.MinimizeClicked += MinimizeWindowNative;
             _pill.CloseClicked += () => Close();
 
             _overlay = new ProfilesOverlayForm(this, _config);
@@ -298,11 +379,24 @@ namespace SilentRDP.UI
         private void ApplyChromeMode()
         {
             bool useIntegratedBar = !_isFullscreen && !_config.AutoHideTitleBar;
-            _titleBar.Visible = useIntegratedBar;
+            bool maximized = WindowState == FormWindowState.Maximized;
 
-            Padding = _isFullscreen
-                ? new Padding(0)
+            Padding = (_isFullscreen || maximized)
+                ? Padding.Empty
                 : (useIntegratedBar ? new Padding(1, 0, 1, 1) : new Padding(2, TopResizeGrip + 1, 2, 2));
+
+            _titleBar.Visible = useIntegratedBar;
+            if (useIntegratedBar && Controls.Count >= 2 && Controls.GetChildIndex(_titleBar, false) != Controls.Count - 1)
+            {
+                // Keep _titleBar at highest Controls index so WinForms DefaultLayout always docks Top before _viewportPanel Fill
+                _titleBar.SendToBack();
+            }
+
+            PerformLayout();
+            if (useIntegratedBar)
+            {
+                _titleBar.ForceRepaintAll();
+            }
 
             if (_pill != null && !_pill.IsDisposed)
             {
@@ -451,6 +545,18 @@ namespace SilentRDP.UI
             _overlay?.OpenForHost(_currentProfile?.Id);
         }
 
+        private void MinimizeWindowNative()
+        {
+            if (IsHandleCreated)
+            {
+                NativeMethods.SendMessage(Handle, NativeMethods.WM_SYSCOMMAND, (IntPtr)NativeMethods.SC_MINIMIZE, IntPtr.Zero);
+            }
+            else
+            {
+                WindowState = FormWindowState.Minimized;
+            }
+        }
+
         private void ToggleMaximize()
         {
             if (_isFullscreen)
@@ -458,9 +564,18 @@ namespace SilentRDP.UI
                 ToggleFullscreen();
                 return;
             }
-            WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
+            if (IsHandleCreated)
+            {
+                int cmd = NativeMethods.IsZoomed(Handle) ? NativeMethods.SC_RESTORE : NativeMethods.SC_MAXIMIZE;
+                NativeMethods.SendMessage(Handle, NativeMethods.WM_SYSCOMMAND, (IntPtr)cmd, IntPtr.Zero);
+            }
+            else
+            {
+                WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
+            }
+            ApplyChromeMode();
             UpdateChromeState();
-            _rdp.ScheduleResizeSync();
+            _rdp.ScheduleResizeSync(userInitiated: true);
         }
 
         private void ToggleFullscreen()
@@ -472,6 +587,7 @@ namespace SilentRDP.UI
                 _isFullscreen = true;
                 WindowState = FormWindowState.Normal;
                 FormBorderStyle = FormBorderStyle.None;
+                ApplyWindowFrameAttributes();
                 ApplyChromeMode();
                 Bounds = Screen.FromControl(this).Bounds;
             }
@@ -479,15 +595,15 @@ namespace SilentRDP.UI
             {
                 _isFullscreen = false;
                 FormBorderStyle = FormBorderStyle.Sizable;
+                ApplyWindowFrameAttributes();
                 ApplyChromeMode();
                 Bounds = _restoreBounds;
                 WindowState = _restoreWindowState;
-                NativeMethods.ApplyDarkRoundedWindow(Handle, NativeMethods.DWMWCP_ROUND, Theme.Border);
             }
 
             UpdateChromeState();
             SyncOverlays();
-            _rdp.ScheduleResizeSync();
+            _rdp.ScheduleResizeSync(userInitiated: true);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -548,29 +664,84 @@ namespace SilentRDP.UI
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == NativeMethods.WM_NCCALCSIZE && m.WParam != IntPtr.Zero && !_isFullscreen)
+            if (m.Msg == NativeMethods.WM_NCCALCSIZE && !_isFullscreen)
             {
-                var nccsp = (NativeMethods.NCCALCSIZE_PARAMS)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.NCCALCSIZE_PARAMS));
                 int borderX = NativeMethods.GetResizeBorderX(Handle);
                 int borderY = NativeMethods.GetResizeBorderY(Handle);
+                bool zoomed = NativeMethods.IsZoomed(Handle);
+                int autoHideInset = (zoomed && NativeMethods.IsMonitorAutoHideTaskbar(Handle)) ? 1 : 0;
 
-                if (NativeMethods.IsZoomed(Handle))
+                if (m.WParam != IntPtr.Zero)
                 {
+                    var nccsp = (NativeMethods.NCCALCSIZE_PARAMS)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.NCCALCSIZE_PARAMS));
                     nccsp.rgrc0.Left += borderX;
                     nccsp.rgrc0.Right -= borderX;
-                    nccsp.rgrc0.Top += borderY;
-                    nccsp.rgrc0.Bottom -= borderY;
+                    nccsp.rgrc0.Bottom -= (borderY + autoHideInset);
+                    if (zoomed)
+                    {
+                        nccsp.rgrc0.Top += borderY;
+                    }
+                    Marshal.StructureToPtr(nccsp, m.LParam, false);
                 }
                 else
                 {
-                    // Preserves Windows 10/11 native invisible 7-8px resize grips on Left, Right, and Bottom,
-                    // while removing the standard OS titlebar at the Top.
-                    nccsp.rgrc0.Left += borderX;
-                    nccsp.rgrc0.Right -= borderX;
-                    nccsp.rgrc0.Bottom -= borderY;
+                    var rc = (NativeMethods.RECT)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.RECT));
+                    rc.Left += borderX;
+                    rc.Right -= borderX;
+                    rc.Bottom -= (borderY + autoHideInset);
+                    if (zoomed)
+                    {
+                        rc.Top += borderY;
+                    }
+                    Marshal.StructureToPtr(rc, m.LParam, false);
                 }
 
-                Marshal.StructureToPtr(nccsp, m.LParam, false);
+                m.Result = IntPtr.Zero;
+                return;
+            }
+
+            if (m.Msg == NativeMethods.WM_NCACTIVATE && !_isFullscreen)
+            {
+                // Passing lParam = -1 tells DefWindowProc not to paint the legacy WS_CAPTION bar over Y = 0..31
+                m.LParam = new IntPtr(-1);
+                base.WndProc(ref m);
+                if (_titleBar != null && _titleBar.Visible)
+                {
+                    _titleBar.Invalidate(true);
+                }
+                return;
+            }
+
+            if ((m.Msg == NativeMethods.WM_SETTEXT || m.Msg == NativeMethods.WM_SETICON) && !_isFullscreen)
+            {
+                base.WndProc(ref m);
+                if (_titleBar != null && _titleBar.Visible)
+                {
+                    _titleBar.ForceRepaintAll();
+                }
+                return;
+            }
+
+            if (m.Msg == NativeMethods.WM_DWMCOMPOSITIONCHANGED)
+            {
+                base.WndProc(ref m);
+                ApplyWindowFrameAttributes();
+                ApplyChromeMode();
+                return;
+            }
+
+            if (m.Msg == NativeMethods.WM_DPICHANGED)
+            {
+                uint newDpi = (uint)((long)m.WParam & 0xFFFF);
+                if (m.LParam != IntPtr.Zero && !_isFullscreen)
+                {
+                    var suggested = (NativeMethods.RECT)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.RECT));
+                    Bounds = Rectangle.FromLTRB(suggested.Left, suggested.Top, suggested.Right, suggested.Bottom);
+                }
+                _titleBar?.ApplyDpi(newDpi >= 96 ? newDpi : NativeMethods.GetWindowDpiSafe(Handle));
+                ApplyChromeMode();
+                SyncOverlays();
+                _rdp?.ScheduleResizeSync(userInitiated: false);
                 m.Result = IntPtr.Zero;
                 return;
             }
@@ -607,8 +778,9 @@ namespace SilentRDP.UI
                     if (bottom) { m.Result = (IntPtr)NativeMethods.HTBOTTOM; return; }
                 }
 
-                // Entire empty middle of the integrated 30px titlebar acts as native HTCAPTION (drag, double-click, Aero Snap)
-                if (_titleBar.Visible && pt.Y < TitleBarPanel.BarHeight)
+                // Entire empty middle of the integrated titlebar acts as native HTCAPTION (drag, double-click, Aero Snap)
+                int barHeight = _titleBar != null ? _titleBar.CurrentBarHeight : TitleBarPanel.BarHeight;
+                if (_titleBar != null && _titleBar.Visible && pt.Y < barHeight)
                 {
                     m.Result = (IntPtr)NativeMethods.HTCAPTION;
                     return;

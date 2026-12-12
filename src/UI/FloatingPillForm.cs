@@ -409,7 +409,16 @@ namespace SilentRDP.UI
 
         private void HandleDragMouseDown(object sender, MouseEventArgs e)
         {
-            if (e.Button == MouseButtons.Left && !_isFullscreen)
+            if (e.Button != MouseButtons.Left) return;
+
+            if (!_expanded)
+            {
+                _lastHoverUtc = DateTime.UtcNow;
+                SetExpanded(true);
+                return;
+            }
+
+            if (!_isFullscreen && _hostForm != null && _hostForm.WindowState == FormWindowState.Normal)
             {
                 NativeMethods.ReleaseCapture();
                 NativeMethods.SendMessage(_hostForm.Handle, NativeMethods.WM_NCLBUTTONDOWN, (IntPtr)NativeMethods.HTCAPTION, IntPtr.Zero);

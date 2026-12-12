@@ -129,8 +129,12 @@ namespace SilentRDP.Models
         [OnDeserializing]
         private void OnDeserializing(StreamingContext context)
         {
+            Profiles = new List<RdpProfile>();
+            LastProfileId = "";
             AutoConnectOnStartup = true;
             CheckUpdatesOnStartup = true;
+            WindowX = -1;
+            WindowY = -1;
             WindowWidth = 1280;
             WindowHeight = 780;
         }

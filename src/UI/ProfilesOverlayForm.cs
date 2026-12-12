@@ -615,7 +615,10 @@ namespace SilentRDP.UI
 
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.FillRectangle(new SolidBrush(Theme.BgInput), e.Bounds);
+            using (var clearBrush = new SolidBrush(Theme.BgInput))
+            {
+                g.FillRectangle(clearBrush, e.Bounds);
+            }
 
             var itemRect = new Rectangle(e.Bounds.X + 4, e.Bounds.Y + 3, e.Bounds.Width - 8, e.Bounds.Height - 6);
             using (var path = Theme.CreateRoundedRect(itemRect, 6))

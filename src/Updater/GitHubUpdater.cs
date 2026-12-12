@@ -177,18 +177,21 @@ namespace SilentRDP.Updater
                     }
                 }
 
-                // Verify SHA256 if checksums.txt is provided with the release
+                // Verify SHA256 strictly when checksums.txt is published with the release
                 if (!string.IsNullOrWhiteSpace(update.ChecksumsDownloadUrl))
                 {
                     string expectedHash = TryFetchExpectedSha256(update.ChecksumsDownloadUrl, AppInfo.InstallerAssetName);
-                    if (!string.IsNullOrEmpty(expectedHash))
+                    if (string.IsNullOrEmpty(expectedHash))
                     {
-                        string actualHash = ComputeFileSha256(filePath);
-                        if (!string.Equals(expectedHash, actualHash, StringComparison.OrdinalIgnoreCase))
-                        {
-                            try { File.Delete(filePath); } catch { }
-                            throw new InvalidDataException("Контрольная сумма SHA-256 обновления не совпала.");
-                        }
+                        try { File.Delete(filePath); } catch { }
+                        throw new InvalidDataException("Не удалось загрузить или проверить контрольную сумму SHA-256 обновления (checksums.txt).");
+                    }
+
+                    string actualHash = ComputeFileSha256(filePath);
+                    if (!string.Equals(expectedHash, actualHash, StringComparison.OrdinalIgnoreCase))
+                    {
+                        try { File.Delete(filePath); } catch { }
+                        throw new InvalidDataException("Контрольная сумма SHA-256 обновления не совпала.");
                     }
                 }
 

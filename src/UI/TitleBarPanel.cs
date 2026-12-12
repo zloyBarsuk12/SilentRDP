@@ -13,6 +13,9 @@ namespace SilentRDP.UI
         public const int BarHeight = 30;
         private const int HTTRANSPARENT = -1;
 
+        private float _dpiScale = 1f;
+        public int CurrentBarHeight => ScalePx(BarHeight);
+
         private readonly ToolTip _toolTip;
         private readonly ContextMenuStrip _profileMenu;
 
@@ -50,6 +53,7 @@ namespace SilentRDP.UI
         public TitleBarPanel()
         {
             Height = BarHeight;
+            MinimumSize = new Size(0, BarHeight);
             Dock = DockStyle.Top;
             BackColor = Theme.BgSurface;
             DoubleBuffered = true;
@@ -193,36 +197,100 @@ namespace SilentRDP.UI
             return btn;
         }
 
+        private int ScalePx(int px)
+        {
+            return (int)Math.Round(px * _dpiScale);
+        }
+
+        public void ApplyDpi(uint dpi)
+        {
+            float scale = Math.Max(1f, dpi / 96f);
+            if (Math.Abs(scale - _dpiScale) < 0.01f && Height == CurrentBarHeight)
+            {
+                LayoutRightControls();
+                return;
+            }
+
+            _dpiScale = scale;
+            int barH = CurrentBarHeight;
+            MinimumSize = new Size(0, barH);
+            Height = barH;
+
+            int btnH = ScalePx(22);
+            _btnProfile.Height = btnH;
+            _btnSmart.Size = new Size(ScalePx(50), btnH);
+            _btnAutoRes.Size = new Size(ScalePx(64), btnH);
+            _lblClipboard.Size = new Size(btnH, btnH);
+            _btnUpdate.Size = new Size(ScalePx(68), btnH);
+
+            Size iconSize = new Size(ScalePx(26), btnH);
+            _btnReconnect.Size = iconSize;
+            _btnSettings.Size = iconSize;
+            _btnHideBar.Size = iconSize;
+            _btnFullscreen.Size = iconSize;
+
+            int winW = ScalePx(34);
+            int winH = _isMaximized ? barH - 1 : barH - 2;
+            _btnMinimize.Size = new Size(winW, winH);
+            _btnMaximize.Size = new Size(winW, winH);
+            _btnClose.Size = new Size(winW, winH);
+
+            LayoutRightControls();
+            ForceRepaintAll();
+        }
+
+        public void ForceRepaintAll()
+        {
+            if (IsDisposed) return;
+            Invalidate(true);
+            if (IsHandleCreated && Visible)
+            {
+                Update();
+            }
+        }
+
         private void LayoutRightControls()
         {
-            const int y = 4;
-            _btnProfile.Location = new Point(24, y);
+            int barH = Height > 0 ? Height : CurrentBarHeight;
+            int btnH = _btnProfile.Height > 0 ? _btnProfile.Height : ScalePx(22);
+            int y = Math.Max(1, (barH - btnH) / 2);
+            _btnProfile.Location = new Point(ScalePx(24), y);
 
-            int right = Width - 1;
+            int right = _isMaximized ? Width : Width - 1;
+            int winY = _isMaximized ? 0 : 1;
+            int winH = Math.Max(btnH, _isMaximized ? barH - 1 : barH - 2);
+            int winW = ScalePx(34);
 
-            // Window controls flush right
-            _btnClose.Location = new Point(right - _btnClose.Width, 1);
+            _btnClose.Size = new Size(winW, winH);
+            _btnMaximize.Size = new Size(winW, winH);
+            _btnMinimize.Size = new Size(winW, winH);
+
+            // Window controls flush right (Fitts's Law corner click when maximized)
+            _btnClose.Location = new Point(right - _btnClose.Width, winY);
             right -= _btnClose.Width;
-            _btnMaximize.Location = new Point(right - _btnMaximize.Width, 1);
+            _btnMaximize.Location = new Point(right - _btnMaximize.Width, winY);
             right -= _btnMaximize.Width;
-            _btnMinimize.Location = new Point(right - _btnMinimize.Width, 1);
-            right -= _btnMinimize.Width + 6;
+            _btnMinimize.Location = new Point(right - _btnMinimize.Width, winY);
+            right -= _btnMinimize.Width + ScalePx(6);
 
             // Utility icons
+            int gapSmall = ScalePx(2);
+            int gapMed = ScalePx(6);
+
             _btnFullscreen.Location = new Point(right - _btnFullscreen.Width, y);
-            right -= _btnFullscreen.Width + 2;
+            right -= _btnFullscreen.Width + gapSmall;
             _btnHideBar.Location = new Point(right - _btnHideBar.Width, y);
-            right -= _btnHideBar.Width + 2;
+            right -= _btnHideBar.Width + gapSmall;
             _btnSettings.Location = new Point(right - _btnSettings.Width, y);
-            right -= _btnSettings.Width + 2;
+            right -= _btnSettings.Width + gapSmall;
             _btnReconnect.Location = new Point(right - _btnReconnect.Width, y);
-            right -= _btnReconnect.Width + 6;
+            right -= _btnReconnect.Width + gapMed;
 
             if (_hasUpdate)
             {
                 _btnUpdate.Visible = true;
                 _btnUpdate.Location = new Point(right - _btnUpdate.Width, y);
-                right -= _btnUpdate.Width + 6;
+                right -= _btnUpdate.Width + gapMed;
             }
             else
             {
@@ -230,20 +298,21 @@ namespace SilentRDP.UI
             }
 
             _lblClipboard.Location = new Point(right - _lblClipboard.Width, y);
-            right -= _lblClipboard.Width + 6;
+            right -= _lblClipboard.Width + gapMed;
 
             _btnAutoRes.Location = new Point(right - _btnAutoRes.Width, y);
-            right -= _btnAutoRes.Width + 2;
+            right -= _btnAutoRes.Width + gapSmall;
 
             _btnSmart.Location = new Point(right - _btnSmart.Width, y);
 
             // Prevent overlap on very narrow windows
-            int maxProfileW = Math.Max(90, Math.Min(180, _btnSmart.Left - 36));
+            int maxProfileW = Math.Max(ScalePx(90), Math.Min(ScalePx(180), _btnSmart.Left - ScalePx(36)));
             _btnProfile.Width = maxProfileW;
         }
 
         public void UpdateState(RdpConnectionState state, string profileTitle, ScaleMode scaleMode, bool isMaximized)
         {
+            bool maxChanged = _isMaximized != isMaximized;
             _state = state;
             _scaleMode = scaleMode;
             _isMaximized = isMaximized;
@@ -252,7 +321,11 @@ namespace SilentRDP.UI
             _btnProfile.Text = title + " ▾";
             _btnMaximize.Text = _isMaximized ? "❐" : "□";
             UpdateScaleButtons();
-            Invalidate();
+            if (maxChanged)
+            {
+                LayoutRightControls();
+            }
+            Invalidate(true);
         }
 
         public void SetProfiles(List<RdpProfile> profiles, string activeProfileId)
@@ -338,7 +411,8 @@ namespace SilentRDP.UI
 
             using (var dot = new SolidBrush(dotColor))
             {
-                g.FillEllipse(dot, 10, Height / 2 - 4, 8, 8);
+                int dotSize = ScalePx(8);
+                g.FillEllipse(dot, ScalePx(10), (Height - dotSize) / 2, dotSize, dotSize);
             }
 
             // Crisp hairline divider separating titlebar from remote desktop
