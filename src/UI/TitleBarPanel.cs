@@ -241,7 +241,7 @@ namespace SilentRDP.UI
 
         public void ForceRepaintAll()
         {
-            if (IsDisposed) return;
+            if (IsDisposed || Width < 20 || Height < 10) return;
             Invalidate(true);
             if (IsHandleCreated && Visible)
             {
@@ -251,6 +251,7 @@ namespace SilentRDP.UI
 
         private void LayoutRightControls()
         {
+            if (Width < 20 || Height < 10) return;
             int barH = Height > 0 ? Height : CurrentBarHeight;
             int btnH = _btnProfile.Height > 0 ? _btnProfile.Height : ScalePx(22);
             int y = Math.Max(1, (barH - btnH) / 2);

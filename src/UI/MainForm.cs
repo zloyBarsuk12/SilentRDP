@@ -33,7 +33,6 @@ namespace SilentRDP.UI
         private bool _isFullscreen;
         private Rectangle _restoreBounds;
         private Rectangle _trackedNormalBounds;
-        private bool _restoringFromMaximized;
         private FormWindowState _restoreWindowState;
         private FormWindowState _lastAppliedWindowState = FormWindowState.Normal;
 
@@ -199,7 +198,8 @@ namespace SilentRDP.UI
             };
             Move += (s, e) =>
             {
-                if (!_isFullscreen && WindowState == FormWindowState.Normal)
+                if (!_isFullscreen && WindowState == FormWindowState.Normal &&
+                    IsHandleCreated && !NativeMethods.IsZoomed(Handle) && !NativeMethods.IsIconic(Handle))
                 {
                     _trackedNormalBounds = Bounds;
                 }
@@ -207,32 +207,23 @@ namespace SilentRDP.UI
             };
             Resize += (s, e) =>
             {
-                bool wasMaximized = _lastAppliedWindowState == FormWindowState.Maximized;
                 if (WindowState != _lastAppliedWindowState)
                 {
                     _lastAppliedWindowState = WindowState;
-                    if (wasMaximized && WindowState == FormWindowState.Normal && !_isFullscreen)
-                    {
-                        _restoringFromMaximized = true;
-                        BeginInvoke(new Action(() => _restoringFromMaximized = false));
-                    }
                     ApplyChromeMode();
                 }
 
-                if (_restoringFromMaximized && !_isFullscreen && WindowState == FormWindowState.Normal &&
-                    _trackedNormalBounds.Width >= MinimumSize.Width && _trackedNormalBounds.Height >= MinimumSize.Height)
-                {
-                    if (Bounds != _trackedNormalBounds)
-                    {
-                        Bounds = _trackedNormalBounds;
-                    }
-                }
-                else if (!_isFullscreen && WindowState == FormWindowState.Normal)
+                if (!_isFullscreen && WindowState == FormWindowState.Normal &&
+                    IsHandleCreated && !NativeMethods.IsZoomed(Handle) && !NativeMethods.IsIconic(Handle))
                 {
                     _trackedNormalBounds = Bounds;
                 }
-                UpdateChromeState();
-                SyncOverlays();
+
+                if (WindowState != FormWindowState.Minimized)
+                {
+                    UpdateChromeState();
+                    SyncOverlays();
+                }
             };
             ResizeEnd += (s, e) => _rdp.ScheduleResizeSync(userInitiated: true);
             FormClosing += MainForm_FormClosing;
@@ -547,14 +538,11 @@ namespace SilentRDP.UI
 
         private void MinimizeWindowNative()
         {
-            if (IsHandleCreated)
+            if (_isFullscreen)
             {
-                NativeMethods.SendMessage(Handle, NativeMethods.WM_SYSCOMMAND, (IntPtr)NativeMethods.SC_MINIMIZE, IntPtr.Zero);
+                ToggleFullscreen();
             }
-            else
-            {
-                WindowState = FormWindowState.Minimized;
-            }
+            WindowState = FormWindowState.Minimized;
         }
 
         private void ToggleMaximize()
@@ -564,15 +552,34 @@ namespace SilentRDP.UI
                 ToggleFullscreen();
                 return;
             }
-            if (IsHandleCreated)
+
+            bool isMax = WindowState == FormWindowState.Maximized || (IsHandleCreated && NativeMethods.IsZoomed(Handle));
+            if (isMax)
             {
-                int cmd = NativeMethods.IsZoomed(Handle) ? NativeMethods.SC_RESTORE : NativeMethods.SC_MAXIMIZE;
-                NativeMethods.SendMessage(Handle, NativeMethods.WM_SYSCOMMAND, (IntPtr)cmd, IntPtr.Zero);
+                Rectangle targetRestore = _trackedNormalBounds;
+                WindowState = FormWindowState.Normal;
+                if (IsHandleCreated && targetRestore.Width >= MinimumSize.Width && targetRestore.Height >= MinimumSize.Height)
+                {
+                    NativeMethods.SetWindowPos(
+                        Handle,
+                        IntPtr.Zero,
+                        targetRestore.X,
+                        targetRestore.Y,
+                        targetRestore.Width,
+                        targetRestore.Height,
+                        NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+                    _trackedNormalBounds = targetRestore;
+                }
             }
             else
             {
-                WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
+                if (WindowState == FormWindowState.Normal && Width >= MinimumSize.Width && Height >= MinimumSize.Height)
+                {
+                    _trackedNormalBounds = Bounds;
+                }
+                WindowState = FormWindowState.Maximized;
             }
+
             ApplyChromeMode();
             UpdateChromeState();
             _rdp.ScheduleResizeSync(userInitiated: true);
@@ -609,7 +616,7 @@ namespace SilentRDP.UI
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            if (!_isFullscreen && WindowState == FormWindowState.Normal)
+            if (!_isFullscreen && WindowState == FormWindowState.Normal && ClientSize.Width > 1 && ClientSize.Height > 1)
             {
                 using (var pen = new Pen(Theme.Border, 1f))
                 {
@@ -664,8 +671,14 @@ namespace SilentRDP.UI
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == NativeMethods.WM_NCCALCSIZE && !_isFullscreen)
+            if (m.Msg == NativeMethods.WM_NCCALCSIZE && !_isFullscreen && m.LParam != IntPtr.Zero)
             {
+                if (NativeMethods.IsIconic(Handle))
+                {
+                    base.WndProc(ref m);
+                    return;
+                }
+
                 int borderX = NativeMethods.GetResizeBorderX(Handle);
                 int borderY = NativeMethods.GetResizeBorderY(Handle);
                 bool zoomed = NativeMethods.IsZoomed(Handle);
@@ -702,6 +715,11 @@ namespace SilentRDP.UI
 
             if (m.Msg == NativeMethods.WM_NCACTIVATE && !_isFullscreen)
             {
+                if (NativeMethods.IsIconic(Handle))
+                {
+                    base.WndProc(ref m);
+                    return;
+                }
                 // Passing lParam = -1 tells DefWindowProc not to paint the legacy WS_CAPTION bar over Y = 0..31
                 m.LParam = new IntPtr(-1);
                 base.WndProc(ref m);

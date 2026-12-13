@@ -54,14 +54,25 @@ namespace SilentRDP.UI
         public static GraphicsPath CreateRoundedRect(Rectangle bounds, int radius)
         {
             var path = new GraphicsPath();
-            int d = Math.Max(2, radius * 2);
-            if (d > bounds.Width) d = bounds.Width;
-            if (d > bounds.Height) d = bounds.Height;
+            int w = Math.Max(1, bounds.Width);
+            int h = Math.Max(1, bounds.Height);
+            if (radius <= 0 || w < 2 || h < 2)
+            {
+                path.AddRectangle(new Rectangle(bounds.X, bounds.Y, w, h));
+                return path;
+            }
+
+            int d = Math.Min(radius * 2, Math.Min(w, h));
+            if (d < 2)
+            {
+                path.AddRectangle(new Rectangle(bounds.X, bounds.Y, w, h));
+                return path;
+            }
 
             path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
-            path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
-            path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
-            path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
+            path.AddArc(bounds.X + w - d, bounds.Y, d, d, 270, 90);
+            path.AddArc(bounds.X + w - d, bounds.Y + h - d, d, d, 0, 90);
+            path.AddArc(bounds.X, bounds.Y + h - d, d, d, 90, 90);
             path.CloseFigure();
             return path;
         }
@@ -82,6 +93,7 @@ namespace SilentRDP.UI
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
                      ControlStyles.ResizeRedraw | ControlStyles.UserPaint | ControlStyles.Selectable, true);
+            SetStyle(ControlStyles.StandardDoubleClick, false);
             ForeColor = Theme.TextPrimary;
             Font = Theme.FontMedium(9f);
             Cursor = Cursors.Hand;
@@ -122,6 +134,8 @@ namespace SilentRDP.UI
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            if (Width <= 1 || Height <= 1) return;
+
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
@@ -130,14 +144,29 @@ namespace SilentRDP.UI
             Color fill = !Enabled ? Color.FromArgb(30, 36, 48) : (_pressed ? HoverColor : (_hovered ? HoverColor : NormalColor));
             Color fg = !Enabled ? Theme.TextMuted : ForeColor;
 
-            using (var path = Theme.CreateRoundedRect(rect, CornerRadius))
-            using (var brush = new SolidBrush(fill))
+            if (CornerRadius <= 0)
             {
-                g.FillPath(brush, path);
+                using (var brush = new SolidBrush(fill))
+                {
+                    g.FillRectangle(brush, 0, 0, Width, Height);
+                }
                 if (DrawBorder)
                 {
                     using (var pen = new Pen(BorderColor, 1f))
-                        g.DrawPath(pen, path);
+                        g.DrawRectangle(pen, rect);
+                }
+            }
+            else
+            {
+                using (var path = Theme.CreateRoundedRect(rect, CornerRadius))
+                using (var brush = new SolidBrush(fill))
+                {
+                    g.FillPath(brush, path);
+                    if (DrawBorder)
+                    {
+                        using (var pen = new Pen(BorderColor, 1f))
+                            g.DrawPath(pen, path);
+                    }
                 }
             }
 
