@@ -84,17 +84,21 @@ if (-not (Test-Path $IconPath)) {
     $fs.Close()
 }
 
-# 2. Locate Roslyn C# compiler (VS / BuildTools / GitHub Actions runner) or fallback to .NET Framework csc.exe
-$cscCandidates = @(
-    "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\Roslyn\csc.exe",
-    "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\MSBuild\Current\Bin\Roslyn\csc.exe",
-    "C:\Program Files\Microsoft Visual Studio\2022\Professional\MSBuild\Current\Bin\Roslyn\csc.exe",
-    "C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\Roslyn\csc.exe",
-    "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-)
-$csc = $cscCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+# 2. Locate Roslyn C# compiler (VS 2022 / VS 2026 / BuildTools / GitHub Actions runner)
+$csc = $null
+$vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+if (Test-Path $vswhere) {
+    $csc = & $vswhere -latest -products * -find "MSBuild\**\Bin\Roslyn\csc.exe" 2>$null | Where-Object { Test-Path $_ } | Select-Object -First 1
+}
 if (-not $csc) {
-    throw "C# compiler (csc.exe) not found."
+    $globCandidates = @(
+        "C:\Program Files\Microsoft Visual Studio\*\*\MSBuild\Current\Bin\Roslyn\csc.exe",
+        "C:\Program Files (x86)\Microsoft Visual Studio\*\*\MSBuild\Current\Bin\Roslyn\csc.exe"
+    ) | ForEach-Object { Get-Item $_ -ErrorAction SilentlyContinue } | Sort-Object FullName -Descending | Select-Object -ExpandProperty FullName
+    $csc = $globCandidates | Select-Object -First 1
+}
+if (-not $csc) {
+    throw "Roslyn C# compiler (csc.exe) not found. Install Visual Studio or Visual Studio Build Tools."
 }
 
 $fxDir = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319"

@@ -73,7 +73,7 @@ namespace SilentRDP.UI
 
             _card = new Panel
             {
-                Size = new Size(730, 468),
+                Size = new Size(760, 468),
                 BackColor = Theme.BgSurface
             };
             _card.Paint += Card_Paint;
@@ -158,31 +158,31 @@ namespace SilentRDP.UI
 
             // Right column: editor fields
             int rx = 256;
-            int colW = 452;
+            int colW = 482;
 
-            AddFieldLabel("Название ПК", rx, 56);
+            AddFieldLabel("Название ПК", rx, 56, colW);
             _txtName = CreateInput(rx, 76, colW);
 
-            AddFieldLabel("IP-адрес или имя хоста", rx, 114);
-            _txtHost = CreateInput(rx, 134, 344);
+            AddFieldLabel("IP-адрес или имя хоста", rx, 114, 372);
+            _txtHost = CreateInput(rx, 134, 372);
             _txtHost.Font = Theme.FontMono(9.8f);
 
-            AddFieldLabel("Порт", rx + 356, 114);
-            _txtPort = CreateInput(rx + 356, 134, 96);
+            AddFieldLabel("Порт", rx + 384, 114, 98);
+            _txtPort = CreateInput(rx + 384, 134, 98);
             _txtPort.Font = Theme.FontMono(9.8f);
 
-            AddFieldLabel("Логин (например, Administrator или DOMAIN\\user)", rx, 172);
-            _txtUser = CreateInput(rx, 192, 218);
+            AddFieldLabel("Логин (user или DOMAIN\\user)", rx, 172, 232);
+            _txtUser = CreateInput(rx, 192, 232);
 
-            AddFieldLabel("Пароль (шифруется в Windows DPAPI)", rx + 230, 172);
-            _txtPass = CreateInput(rx + 230, 192, 186);
+            AddFieldLabel("Пароль (Windows DPAPI)", rx + 244, 172, 238);
+            _txtPass = CreateInput(rx + 244, 192, 200);
             _txtPass.UseSystemPasswordChar = true;
 
             _btnTogglePass = new ModernButton
             {
                 Text = "👁",
-                Size = new Size(32, 27),
-                Location = new Point(rx + 420, 192),
+                Size = new Size(34, 27),
+                Location = new Point(rx + 448, 192),
                 NormalColor = Theme.BgInput,
                 HoverColor = Theme.BgHover,
                 BorderColor = Theme.Border,
@@ -192,10 +192,10 @@ namespace SilentRDP.UI
             _card.Controls.Add(_btnTogglePass);
 
             // Scaling defaults
-            AddFieldLabel("Масштабирование по умолчанию (можно менять на лету)", rx, 232);
+            AddFieldLabel("Масштабирование по умолчанию (можно менять на лету)", rx, 232, colW);
             _rbAutoRes = new RadioButton
             {
-                Text = "Auto-Res (чёткая перестройка разрешения)",
+                Text = "Auto-Res (авто-разрешение)",
                 Location = new Point(rx, 254),
                 AutoSize = true,
                 ForeColor = Theme.TextPrimary,
@@ -203,8 +203,8 @@ namespace SilentRDP.UI
             };
             _rbSmartScale = new RadioButton
             {
-                Text = "Smart Scale (плавное сжатие)",
-                Location = new Point(rx + 265, 254),
+                Text = "Smart Scale (плавный масштаб)",
+                Location = new Point(rx + 244, 254),
                 AutoSize = true,
                 ForeColor = Theme.TextPrimary,
                 Font = Theme.FontRegular(9f)
@@ -212,11 +212,11 @@ namespace SilentRDP.UI
             _card.Controls.Add(_rbAutoRes);
             _card.Controls.Add(_rbSmartScale);
 
-            AddFieldLabel("Начальное разрешение", rx, 286);
+            AddFieldLabel("Начальное разрешение", rx, 286, 232);
             _cmbResolution = new ComboBox
             {
                 Location = new Point(rx, 306),
-                Size = new Size(218, 28),
+                Size = new Size(232, 28),
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 BackColor = Theme.BgInput,
                 ForeColor = Theme.TextPrimary,
@@ -236,7 +236,7 @@ namespace SilentRDP.UI
             _chkAutoConnect = new CheckBox
             {
                 Text = "Автоподключение при запуске",
-                Location = new Point(rx + 234, 309),
+                Location = new Point(rx + 244, 309),
                 AutoSize = true,
                 ForeColor = Theme.TextPrimary,
                 Font = Theme.FontRegular(9f)
@@ -246,11 +246,12 @@ namespace SilentRDP.UI
             // Policy banner (fixed per user requirements)
             var lblPolicy = new Label
             {
-                Text = "✓ Проброс: только буфер обмена   •   Звук, диски и принтеры отключены   •   Без лишних окон",
+                Text = "✓ Только буфер обмена  •  Звук и диски отключены  •  Без запросов",
                 Location = new Point(rx, 346),
                 Size = new Size(colW, 24),
+                AutoEllipsis = true,
                 ForeColor = Theme.Success,
-                Font = Theme.FontRegular(8.4f)
+                Font = Theme.FontRegular(8.5f)
             };
             _card.Controls.Add(lblPolicy);
 
@@ -259,6 +260,7 @@ namespace SilentRDP.UI
                 Text = "",
                 Location = new Point(rx, 374),
                 Size = new Size(colW, 22),
+                AutoEllipsis = true,
                 ForeColor = Theme.Warning,
                 Font = Theme.FontRegular(8.6f)
             };
@@ -281,7 +283,7 @@ namespace SilentRDP.UI
             {
                 Text = "Сохранить",
                 Size = new Size(110, 34),
-                Location = new Point(rx + 206, 412),
+                Location = new Point(rx + 236, 412),
                 NormalColor = Theme.BgCard,
                 HoverColor = Theme.BgHover,
                 BorderColor = Theme.Border
@@ -299,7 +301,7 @@ namespace SilentRDP.UI
             {
                 Text = "Подключиться",
                 Size = new Size(126, 34),
-                Location = new Point(rx + 326, 412),
+                Location = new Point(rx + 356, 412),
                 NormalColor = Theme.Primary,
                 HoverColor = Theme.PrimaryHover,
                 DrawBorder = false,
@@ -313,13 +315,14 @@ namespace SilentRDP.UI
             _card.Controls.Add(_btnConnect);
         }
 
-        private void AddFieldLabel(string text, int x, int y)
+        private void AddFieldLabel(string text, int x, int y, int width)
         {
             _card.Controls.Add(new Label
             {
                 Text = text,
                 Location = new Point(x, y),
-                AutoSize = true,
+                Size = new Size(width, 18),
+                AutoEllipsis = true,
                 ForeColor = Theme.TextSecondary,
                 Font = Theme.FontRegular(8.5f)
             });
@@ -459,7 +462,7 @@ namespace SilentRDP.UI
             Size cs = _hostForm.ClientSize;
             Bounds = new Rectangle(origin.X, origin.Y, Math.Max(320, cs.Width), Math.Max(260, cs.Height));
 
-            int cardW = Math.Min(730, Width - 24);
+            int cardW = Math.Min(760, Width - 24);
             int cardH = Math.Min(468, Height - 24);
             _card.Location = new Point(Math.Max(12, (Width - cardW) / 2), Math.Max(12, (Height - cardH) / 2));
         }
