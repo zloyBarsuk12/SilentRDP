@@ -29,6 +29,7 @@ namespace SilentRDP.Rdp
         [DispId(104)] bool FullScreen { [DispId(104)] get; [DispId(104)] set; }
         [DispId(503)] string GetErrorDescription(uint disconnectReason, uint extendedDisconnectReason);
         [DispId(701)] IMsRdpClientAdvancedSettings8 AdvancedSettings9 { [DispId(701)] get; }
+        [DispId(801)] void SyncSessionDisplaySettings();
         [DispId(802)] void UpdateSessionDisplaySettings(
             uint ulDesktopWidth,
             uint ulDesktopHeight,

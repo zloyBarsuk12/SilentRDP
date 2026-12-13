@@ -22,6 +22,7 @@ namespace SilentRDP.Rdp
         private readonly Timer _resizeDebounceTimer;
         private readonly Timer _postLoginResizeTimer;
         private readonly Timer _pendingConnectFallbackTimer;
+        private readonly Timer _wakeRefreshTimer;
 
         private ScaleMode _scaleMode = ScaleMode.AutoRes;
         private RdpConnectionState _state = RdpConnectionState.Disconnected;
@@ -78,6 +79,13 @@ namespace SilentRDP.Rdp
                     _intentionalDisconnect = false;
                     ConnectProfile(next);
                 }
+            };
+
+            _wakeRefreshTimer = new Timer { Interval = 160 };
+            _wakeRefreshTimer.Tick += (s, e) =>
+            {
+                _wakeRefreshTimer.Stop();
+                PerformWakeRefreshNow();
             };
         }
 
@@ -211,13 +219,16 @@ namespace SilentRDP.Rdp
                 _client.Domain = domain;
                 _client.UserName = user;
 
-                // Determine initial desktop resolution
+                // Determine initial desktop resolution (clamped to Windows single-monitor RDP max 4096x2048)
                 int targetW, targetH;
                 _hasFixedInitialResolution = TryParseResolution(profile.FixedResolution, out targetW, out targetH);
                 if (!_hasFixedInitialResolution)
                 {
-                    targetW = ClampEven(Math.Max(Width, 800));
-                    targetH = ClampEven(Math.Max(Height, 600));
+                    ClampRdpSingleMonitorResolution(Math.Max(Width, 800), Math.Max(Height, 600), out targetW, out targetH);
+                }
+                else
+                {
+                    ClampRdpSingleMonitorResolution(targetW, targetH, out targetW, out targetH);
                 }
 
                 _client.DesktopWidth = targetW;
@@ -308,6 +319,7 @@ namespace SilentRDP.Rdp
             _resizeDebounceTimer.Stop();
             _postLoginResizeTimer.Stop();
             _pendingConnectFallbackTimer.Stop();
+            _wakeRefreshTimer.Stop();
             _pendingConnectProfile = null;
             _intentionalDisconnect = true;
             _loginCompleted = false;
@@ -333,14 +345,76 @@ namespace SilentRDP.Rdp
             }
             if (_scaleMode != ScaleMode.AutoRes || _hasFixedInitialResolution) return;
             if (_state != RdpConnectionState.Connected || !_loginCompleted) return;
+            if (Width < 200 || Height < 200) return;
 
             _resizeDebounceTimer.Stop();
             _resizeDebounceTimer.Start();
         }
 
+        public void WakeAndRefreshDisplay()
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            if (Width < 200 || Height < 200) return;
+
+            EnsureSmartSizingEnabled();
+            NativeMethods.ForceRedrawTree(Handle);
+            Invalidate(true);
+
+            _wakeRefreshTimer.Stop();
+            _wakeRefreshTimer.Start();
+        }
+
+        private void PerformWakeRefreshNow()
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            if (Width < 200 || Height < 200) return;
+
+            EnsureSmartSizingEnabled();
+
+            try
+            {
+                if (_client != null && _state == RdpConnectionState.Connected && _loginCompleted && _client.Connected == 1)
+                {
+                    // Ask mstscax.dll to resume display updates and resync the surface after minimize/restore
+                    try { _client.SyncSessionDisplaySettings(); } catch { }
+
+                    if (_scaleMode == ScaleMode.AutoRes && !_hasFixedInitialResolution)
+                    {
+                        TryApplyDynamicResolution(force: true);
+                    }
+                    else
+                    {
+                        // Nudge mstscax.dll render surface by re-applying current SmartSizing state
+                        try
+                        {
+                            _client.AdvancedSettings9.SmartSizing = false;
+                            _client.AdvancedSettings9.SmartSizing = true;
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+
+            NativeMethods.ForceRedrawTree(Handle);
+            Invalidate(true);
+            Update();
+        }
+
+        protected override void SetBoundsCore(int x, int y, int width, int height, BoundsSpecified specified)
+        {
+            // Never collapse mstscax.dll ActiveX surface to 0x0 during window minimize (prevents black screen on restore)
+            if ((width < 100 || height < 100) && Width >= 100 && Height >= 100)
+            {
+                return;
+            }
+            base.SetBoundsCore(x, y, width, height, specified);
+        }
+
         protected override void OnSizeChanged(EventArgs e)
         {
             base.OnSizeChanged(e);
+            if (Width < 200 || Height < 200) return;
             ScheduleResizeSync();
         }
 
@@ -361,8 +435,8 @@ namespace SilentRDP.Rdp
             if (_client == null || _state != RdpConnectionState.Connected || !_loginCompleted) return;
             if (Width < 200 || Height < 200) return;
 
-            int newW = ClampEven(Width);
-            int newH = ClampEven(Height);
+            int newW, newH;
+            ClampRdpSingleMonitorResolution(Width, Height, out newW, out newH);
             uint dpi = NativeMethods.GetWindowDpiSafe(Handle);
             uint desktopScale = NativeMethods.GetValidRdpDesktopScaleFactor(dpi);
 
@@ -543,9 +617,28 @@ namespace SilentRDP.Rdp
             return false;
         }
 
-        private static int ClampEven(int value)
+        public static void ClampRdpSingleMonitorResolution(int rawW, int rawH, out int outW, out int outH)
         {
-            int clamped = Math.Max(200, Math.Min(8192, value));
+            // Windows single-monitor RDP virtual display caps width at 4096 and height at 2048.
+            // On ultrawide monitors (e.g. 5120x1440), sending >4096 causes a black screen on the remote host.
+            // Scaling proportionally preserves exact window aspect ratio while SmartSizing fills the window seamlessly.
+            const int MaxRdpWidth = 4096;
+            const int MaxRdpHeight = 2048;
+
+            double w = Math.Max(200, rawW);
+            double h = Math.Max(200, rawH);
+
+            double scale = 1.0;
+            if (w > MaxRdpWidth) scale = Math.Min(scale, MaxRdpWidth / w);
+            if (h > MaxRdpHeight) scale = Math.Min(scale, MaxRdpHeight / h);
+
+            outW = ClampEven((int)Math.Round(w * scale), MaxRdpWidth);
+            outH = ClampEven((int)Math.Round(h * scale), MaxRdpHeight);
+        }
+
+        private static int ClampEven(int value, int max = 4096)
+        {
+            int clamped = Math.Max(200, Math.Min(max, value));
             return clamped & ~1;
         }
 
@@ -561,6 +654,7 @@ namespace SilentRDP.Rdp
                 _resizeDebounceTimer.Dispose();
                 _postLoginResizeTimer.Dispose();
                 _pendingConnectFallbackTimer.Dispose();
+                _wakeRefreshTimer.Dispose();
             }
             base.Dispose(disposing);
         }

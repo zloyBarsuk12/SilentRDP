@@ -195,6 +195,10 @@ namespace SilentRDP.UI
             Activated += (s, e) =>
             {
                 if (_titleBar.Visible) _titleBar.Invalidate(true);
+                if (WindowState != FormWindowState.Minimized && _rdp.Visible && _rdp.IsHandleCreated)
+                {
+                    NativeMethods.ForceRedrawTree(_rdp.Handle);
+                }
             };
             Move += (s, e) =>
             {
@@ -207,10 +211,55 @@ namespace SilentRDP.UI
             };
             Resize += (s, e) =>
             {
-                if (WindowState != _lastAppliedWindowState)
+                FormWindowState prevState = _lastAppliedWindowState;
+                bool stateChanged = WindowState != prevState;
+                if (stateChanged)
                 {
                     _lastAppliedWindowState = WindowState;
+
+                    if (WindowState == FormWindowState.Minimized)
+                    {
+                        return;
+                    }
+
+                    bool restoredFromMinimized = prevState == FormWindowState.Minimized;
+
+                    if (restoredFromMinimized && WindowState == FormWindowState.Normal && !_isFullscreen &&
+                        IsHandleCreated && _trackedNormalBounds.Width >= MinimumSize.Width && _trackedNormalBounds.Height >= MinimumSize.Height)
+                    {
+                        Rectangle targetRestore = _trackedNormalBounds;
+                        BeginInvoke(new Action(() =>
+                        {
+                            if (!IsDisposed && IsHandleCreated && !_isFullscreen && WindowState == FormWindowState.Normal)
+                            {
+                                NativeMethods.SetWindowPos(
+                                    Handle,
+                                    IntPtr.Zero,
+                                    targetRestore.X,
+                                    targetRestore.Y,
+                                    targetRestore.Width,
+                                    targetRestore.Height,
+                                    NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
+                                _trackedNormalBounds = targetRestore;
+                            }
+                        }));
+                    }
+
                     ApplyChromeMode();
+
+                    if (restoredFromMinimized)
+                    {
+                        ApplyWindowFrameAttributes();
+                        _rdp.WakeAndRefreshDisplay();
+                        if (_rdp.ConnectionState == RdpConnectionState.Connected && (_overlay == null || !_overlay.Visible))
+                        {
+                            _rdp.Focus();
+                        }
+                    }
+                    else if (WindowState == FormWindowState.Maximized || prevState == FormWindowState.Maximized)
+                    {
+                        _rdp.WakeAndRefreshDisplay();
+                    }
                 }
 
                 if (!_isFullscreen && WindowState == FormWindowState.Normal &&
@@ -673,12 +722,6 @@ namespace SilentRDP.UI
         {
             if (m.Msg == NativeMethods.WM_NCCALCSIZE && !_isFullscreen && m.LParam != IntPtr.Zero)
             {
-                if (NativeMethods.IsIconic(Handle))
-                {
-                    base.WndProc(ref m);
-                    return;
-                }
-
                 int borderX = NativeMethods.GetResizeBorderX(Handle);
                 int borderY = NativeMethods.GetResizeBorderY(Handle);
                 bool zoomed = NativeMethods.IsZoomed(Handle);
@@ -687,6 +730,14 @@ namespace SilentRDP.UI
                 if (m.WParam != IntPtr.Zero)
                 {
                     var nccsp = (NativeMethods.NCCALCSIZE_PARAMS)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.NCCALCSIZE_PARAMS));
+                    int propW = nccsp.rgrc0.Right - nccsp.rgrc0.Left;
+                    int propH = nccsp.rgrc0.Bottom - nccsp.rgrc0.Top;
+                    // Only skip borderless calc when the proposed rect itself is minimized (not during SW_RESTORE!)
+                    if (propW < 200 || propH < 100 || nccsp.rgrc0.Left <= -30000)
+                    {
+                        base.WndProc(ref m);
+                        return;
+                    }
                     nccsp.rgrc0.Left += borderX;
                     nccsp.rgrc0.Right -= borderX;
                     nccsp.rgrc0.Bottom -= (borderY + autoHideInset);
@@ -699,6 +750,13 @@ namespace SilentRDP.UI
                 else
                 {
                     var rc = (NativeMethods.RECT)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.RECT));
+                    int propW = rc.Right - rc.Left;
+                    int propH = rc.Bottom - rc.Top;
+                    if (propW < 200 || propH < 100 || rc.Left <= -30000)
+                    {
+                        base.WndProc(ref m);
+                        return;
+                    }
                     rc.Left += borderX;
                     rc.Right -= borderX;
                     rc.Bottom -= (borderY + autoHideInset);
