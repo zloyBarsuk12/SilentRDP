@@ -11,7 +11,7 @@ namespace SilentRDP.UI
 {
     public sealed class MainForm : Form
     {
-        private const int TopResizeGrip = 5;
+        private const int ResizeEdgeGrip = 6;
         private const int CornerResizeGrip = 14;
 
         private readonly AppConfig _config;
@@ -41,9 +41,10 @@ namespace SilentRDP.UI
             get
             {
                 var cp = base.CreateParams;
+                // Explicitly strip WS_CAPTION so Windows 11 DWM can NEVER paint a black native caption bar over TitleBarPanel!
+                cp.Style &= ~NativeMethods.WS_CAPTION;
                 if (!_isFullscreen)
                 {
-                    // Native resizable borderless window (like Chrome / VS Code / Windows Terminal)
                     cp.Style |= NativeMethods.WS_THICKFRAME | NativeMethods.WS_MINIMIZEBOX | NativeMethods.WS_MAXIMIZEBOX | NativeMethods.WS_SYSMENU;
                 }
                 return cp;
@@ -56,11 +57,11 @@ namespace SilentRDP.UI
 
             Text = "SilentRDP";
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
-            FormBorderStyle = FormBorderStyle.Sizable;
+            FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             BackColor = Theme.BgWindow;
             MinimumSize = new Size(640, 420);
-            Padding = new Padding(1, 0, 1, 1);
+            Padding = new Padding(5, 0, 5, 5);
             DoubleBuffered = true;
             SetStyle(ControlStyles.ResizeRedraw, true);
 
@@ -258,6 +259,7 @@ namespace SilentRDP.UI
                     }
                     else if (WindowState == FormWindowState.Maximized || prevState == FormWindowState.Maximized)
                     {
+                        ApplyWindowFrameAttributes();
                         _rdp.WakeAndRefreshDisplay();
                     }
                 }
@@ -328,17 +330,15 @@ namespace SilentRDP.UI
         {
             if (!IsHandleCreated) return;
 
-            if (_isFullscreen)
+            // Never call DwmExtendFrameIntoClientArea on a WinForms GDI window hosting ActiveX:
+            // DWM composites alpha=0 GDI pixels as solid black over TitleBarPanel on maximize/restore.
+            if (_isFullscreen || WindowState == FormWindowState.Maximized)
             {
-                NativeMethods.ExtendFrameIntoClientArea(Handle, 0, 0, 0, 0);
                 NativeMethods.ApplyDarkRoundedWindow(Handle, NativeMethods.DWMWCP_DONOTROUND, null);
             }
             else
             {
                 NativeMethods.ApplyDarkRoundedWindow(Handle, NativeMethods.DWMWCP_ROUND, Theme.Border);
-                // 1px top DWM margin keeps native shadow, snap, and prevents legacy GDI non-client titlebar overpaint
-                NativeMethods.ExtendFrameIntoClientArea(Handle, 0, 0, 1, 0);
-                NativeMethods.RefreshNonClientFrame(Handle);
             }
 
             _titleBar?.ApplyDpi(NativeMethods.GetWindowDpiSafe(Handle));
@@ -423,7 +423,7 @@ namespace SilentRDP.UI
 
             Padding = (_isFullscreen || maximized)
                 ? Padding.Empty
-                : (useIntegratedBar ? new Padding(1, 0, 1, 1) : new Padding(2, TopResizeGrip + 1, 2, 2));
+                : (useIntegratedBar ? new Padding(5, 0, 5, 5) : new Padding(5, ResizeEdgeGrip, 5, 5));
 
             _titleBar.Visible = useIntegratedBar;
             if (useIntegratedBar && Controls.Count >= 2 && Controls.GetChildIndex(_titleBar, false) != Controls.Count - 1)
@@ -639,10 +639,9 @@ namespace SilentRDP.UI
             if (!_isFullscreen)
             {
                 _restoreWindowState = WindowState;
-                _restoreBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+                _restoreBounds = WindowState == FormWindowState.Normal ? Bounds : _trackedNormalBounds;
                 _isFullscreen = true;
                 WindowState = FormWindowState.Normal;
-                FormBorderStyle = FormBorderStyle.None;
                 ApplyWindowFrameAttributes();
                 ApplyChromeMode();
                 Bounds = Screen.FromControl(this).Bounds;
@@ -650,10 +649,12 @@ namespace SilentRDP.UI
             else
             {
                 _isFullscreen = false;
-                FormBorderStyle = FormBorderStyle.Sizable;
                 ApplyWindowFrameAttributes();
                 ApplyChromeMode();
-                Bounds = _restoreBounds;
+                if (_restoreBounds.Width >= MinimumSize.Width && _restoreBounds.Height >= MinimumSize.Height)
+                {
+                    Bounds = _restoreBounds;
+                }
                 WindowState = _restoreWindowState;
             }
 
@@ -720,82 +721,37 @@ namespace SilentRDP.UI
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == NativeMethods.WM_NCCALCSIZE && !_isFullscreen && m.LParam != IntPtr.Zero)
+            if (m.Msg == NativeMethods.WM_NCCALCSIZE && m.WParam != IntPtr.Zero)
             {
-                int borderX = NativeMethods.GetResizeBorderX(Handle);
-                int borderY = NativeMethods.GetResizeBorderY(Handle);
-                bool zoomed = NativeMethods.IsZoomed(Handle);
-                int autoHideInset = (zoomed && NativeMethods.IsMonitorAutoHideTaskbar(Handle)) ? 1 : 0;
-
-                if (m.WParam != IntPtr.Zero)
-                {
-                    var nccsp = (NativeMethods.NCCALCSIZE_PARAMS)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.NCCALCSIZE_PARAMS));
-                    int propW = nccsp.rgrc0.Right - nccsp.rgrc0.Left;
-                    int propH = nccsp.rgrc0.Bottom - nccsp.rgrc0.Top;
-                    // Only skip borderless calc when the proposed rect itself is minimized (not during SW_RESTORE!)
-                    if (propW < 200 || propH < 100 || nccsp.rgrc0.Left <= -30000)
-                    {
-                        base.WndProc(ref m);
-                        return;
-                    }
-                    nccsp.rgrc0.Left += borderX;
-                    nccsp.rgrc0.Right -= borderX;
-                    nccsp.rgrc0.Bottom -= (borderY + autoHideInset);
-                    if (zoomed)
-                    {
-                        nccsp.rgrc0.Top += borderY;
-                    }
-                    Marshal.StructureToPtr(nccsp, m.LParam, false);
-                }
-                else
-                {
-                    var rc = (NativeMethods.RECT)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.RECT));
-                    int propW = rc.Right - rc.Left;
-                    int propH = rc.Bottom - rc.Top;
-                    if (propW < 200 || propH < 100 || rc.Left <= -30000)
-                    {
-                        base.WndProc(ref m);
-                        return;
-                    }
-                    rc.Left += borderX;
-                    rc.Right -= borderX;
-                    rc.Bottom -= (borderY + autoHideInset);
-                    if (zoomed)
-                    {
-                        rc.Top += borderY;
-                    }
-                    Marshal.StructureToPtr(rc, m.LParam, false);
-                }
-
+                // Window has no WS_CAPTION; returning 0 makes the entire window client area with zero OS titlebar.
                 m.Result = IntPtr.Zero;
                 return;
             }
 
-            if (m.Msg == NativeMethods.WM_NCACTIVATE && !_isFullscreen)
+            if (m.Msg == NativeMethods.WM_GETMINMAXINFO && !_isFullscreen && m.LParam != IntPtr.Zero)
             {
-                if (NativeMethods.IsIconic(Handle))
+                var mmi = (NativeMethods.MINMAXINFO)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.MINMAXINFO));
+                IntPtr hMon = NativeMethods.MonitorFromWindow(Handle, NativeMethods.MONITOR_DEFAULTTONEAREST);
+                if (hMon != IntPtr.Zero)
                 {
-                    base.WndProc(ref m);
-                    return;
+                    var mi = new NativeMethods.MONITORINFO { cbSize = Marshal.SizeOf(typeof(NativeMethods.MONITORINFO)) };
+                    if (NativeMethods.GetMonitorInfo(hMon, ref mi))
+                    {
+                        bool autoHide = mi.rcWork.Left == mi.rcMonitor.Left &&
+                                        mi.rcWork.Top == mi.rcMonitor.Top &&
+                                        mi.rcWork.Right == mi.rcMonitor.Right &&
+                                        mi.rcWork.Bottom == mi.rcMonitor.Bottom;
+                        mmi.ptMaxPosition.X = mi.rcWork.Left - mi.rcMonitor.Left;
+                        mmi.ptMaxPosition.Y = mi.rcWork.Top - mi.rcMonitor.Top;
+                        mmi.ptMaxSize.X = mi.rcWork.Right - mi.rcWork.Left;
+                        mmi.ptMaxSize.Y = (mi.rcWork.Bottom - mi.rcWork.Top) - (autoHide ? 1 : 0);
+                        mmi.ptMinTrackSize.X = MinimumSize.Width;
+                        mmi.ptMinTrackSize.Y = MinimumSize.Height;
+                        Marshal.StructureToPtr(mmi, m.LParam, true);
+                        m.Result = IntPtr.Zero;
+                        return;
+                    }
                 }
-                // Passing lParam = -1 tells DefWindowProc not to paint the legacy WS_CAPTION bar over Y = 0..31
-                m.LParam = new IntPtr(-1);
-                base.WndProc(ref m);
-                if (_titleBar != null && _titleBar.Visible)
-                {
-                    _titleBar.Invalidate(true);
-                }
-                return;
-            }
-
-            if ((m.Msg == NativeMethods.WM_SETTEXT || m.Msg == NativeMethods.WM_SETICON) && !_isFullscreen)
-            {
-                base.WndProc(ref m);
-                if (_titleBar != null && _titleBar.Visible)
-                {
-                    _titleBar.ForceRepaintAll();
-                }
-                return;
             }
 
             if (m.Msg == NativeMethods.WM_DWMCOMPOSITIONCHANGED)
@@ -824,14 +780,6 @@ namespace SilentRDP.UI
 
             if (m.Msg == NativeMethods.WM_NCHITTEST && !_isFullscreen)
             {
-                base.WndProc(ref m);
-
-                // Keep Windows native HTLEFT/HTRIGHT/HTBOTTOM/HTBOTTOMLEFT/HTBOTTOMRIGHT when hit on outer DWM frame
-                if (m.Result != (IntPtr)NativeMethods.HTCLIENT)
-                {
-                    return;
-                }
-
                 int screenX = unchecked((short)((long)m.LParam & 0xFFFF));
                 int screenY = unchecked((short)(((long)m.LParam >> 16) & 0xFFFF));
                 Point pt = PointToClient(new Point(screenX, screenY));
@@ -839,10 +787,10 @@ namespace SilentRDP.UI
 
                 if (!zoomed)
                 {
-                    bool top = pt.Y <= TopResizeGrip;
-                    bool bottom = pt.Y >= ClientSize.Height - 4;
-                    bool left = pt.X <= 4;
-                    bool right = pt.X >= ClientSize.Width - 4;
+                    bool top = pt.Y <= ResizeEdgeGrip;
+                    bool bottom = pt.Y >= ClientSize.Height - ResizeEdgeGrip;
+                    bool left = pt.X <= ResizeEdgeGrip;
+                    bool right = pt.X >= ClientSize.Width - ResizeEdgeGrip;
 
                     if (top && pt.X <= CornerResizeGrip) { m.Result = (IntPtr)NativeMethods.HTTOPLEFT; return; }
                     if (top && pt.X >= ClientSize.Width - CornerResizeGrip) { m.Result = (IntPtr)NativeMethods.HTTOPRIGHT; return; }
@@ -862,6 +810,7 @@ namespace SilentRDP.UI
                     return;
                 }
 
+                m.Result = (IntPtr)NativeMethods.HTCLIENT;
                 return;
             }
 
