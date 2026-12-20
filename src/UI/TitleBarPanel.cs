@@ -37,10 +37,12 @@ namespace SilentRDP.UI
         private bool _hasUpdate;
         private bool _isMaximized;
         private List<RdpProfile> _profiles = new List<RdpProfile>();
+        private HashSet<string> _liveProfileIds = new HashSet<string>();
         private string _activeProfileId = "";
 
         public event Action<ScaleMode> ScaleModeSelected;
         public event Action<RdpProfile> ProfileQuickSelected;
+        public event Action DisconnectActiveClicked;
         public event Action ReconnectClicked;
         public event Action UpdateClicked;
         public event Action SettingsClicked;
@@ -331,10 +333,11 @@ namespace SilentRDP.UI
             Invalidate(true);
         }
 
-        public void SetProfiles(List<RdpProfile> profiles, string activeProfileId)
+        public void SetProfiles(List<RdpProfile> profiles, string activeProfileId, HashSet<string> liveProfileIds = null)
         {
             _profiles = profiles ?? new List<RdpProfile>();
             _activeProfileId = activeProfileId ?? "";
+            _liveProfileIds = liveProfileIds ?? new HashSet<string>();
         }
 
         public void SetUpdateAvailable(string version)
@@ -373,12 +376,22 @@ namespace SilentRDP.UI
                 foreach (var p in _profiles)
                 {
                     var profile = p;
-                    string prefix = profile.Id == _activeProfileId ? "● " : "   ";
-                    var item = new ToolStripMenuItem($"{prefix}{profile.DisplayTitle}  ({profile.EndpointText})");
+                    bool isActive = profile.Id == _activeProfileId;
+                    bool isLive = _liveProfileIds.Contains(profile.Id);
+                    string prefix = isActive ? "● " : (isLive ? "◉ " : "   ");
+                    string suffix = (!isActive && isLive) ? "  • в фоне" : "";
+                    var item = new ToolStripMenuItem($"{prefix}{profile.DisplayTitle}  ({profile.EndpointText}){suffix}");
                     item.Click += (s, e) => ProfileQuickSelected?.Invoke(profile);
                     _profileMenu.Items.Add(item);
                 }
                 _profileMenu.Items.Add(new ToolStripSeparator());
+            }
+
+            if (!string.IsNullOrEmpty(_activeProfileId) && _liveProfileIds.Contains(_activeProfileId))
+            {
+                var disc = new ToolStripMenuItem("✕  Отключить текущую сессию");
+                disc.Click += (s, e) => DisconnectActiveClicked?.Invoke();
+                _profileMenu.Items.Add(disc);
             }
 
             var manage = new ToolStripMenuItem("⚙  Добавить / настроить компьютеры...");

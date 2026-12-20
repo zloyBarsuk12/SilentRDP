@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Linq;
@@ -34,10 +35,12 @@ namespace SilentRDP.UI
 
         private RdpProfile _selected;
         private string _activeProfileId = "";
+        private HashSet<string> _liveProfileIds = new HashSet<string>();
         private UpdateInfo _pendingUpdate;
         private bool _updateBusy;
 
-        public event Action<RdpProfile> ConnectRequested;
+        public event Action<RdpProfile, bool> ConnectRequested;
+        public event Action<string> ProfileDeleted;
         public event Action ConfigChanged;
         public event Action<UpdateInfo> InstallUpdateRequested;
 
@@ -290,7 +293,8 @@ namespace SilentRDP.UI
             };
             _btnSave.Click += (s, e) =>
             {
-                if (ApplyEditorToSelected())
+                bool connChanged;
+                if (ApplyEditorToSelected(out connChanged))
                 {
                     _lblHint.ForeColor = Theme.Success;
                     _lblHint.Text = "Профиль сохранён.";
@@ -432,9 +436,10 @@ namespace SilentRDP.UI
             }
         }
 
-        public void OpenForHost(string activeProfileId)
+        public void OpenForHost(string activeProfileId, HashSet<string> liveProfileIds = null)
         {
             _activeProfileId = activeProfileId ?? "";
+            _liveProfileIds = liveProfileIds ?? new HashSet<string>();
             SyncBoundsToHost();
 
             _chkAutoConnect.Checked = _config.AutoConnectOnStartup;
@@ -548,11 +553,13 @@ namespace SilentRDP.UI
             _lblHint.Text = "";
         }
 
-        private bool ApplyEditorToSelected()
+        private bool ApplyEditorToSelected(out bool connectionParamsChanged)
         {
+            connectionParamsChanged = false;
             if (_selected == null)
             {
                 AddNewProfile();
+                connectionParamsChanged = true;
             }
 
             int parsedPort = 3389;
@@ -569,13 +576,26 @@ namespace SilentRDP.UI
                 return false;
             }
 
+            string newUser = _txtUser.Text.Trim();
+            string newPass = _txtPass.Text;
+            string newRes = _cmbResolution.SelectedIndex <= 0 ? "" : _cmbResolution.SelectedItem.ToString();
+
+            if (!string.Equals(_selected.Host ?? "", cleanHost, StringComparison.OrdinalIgnoreCase) ||
+                _selected.Port != finalPort ||
+                !string.Equals(_selected.Username ?? "", newUser, StringComparison.Ordinal) ||
+                !string.Equals(_selected.GetPassword() ?? "", newPass ?? "", StringComparison.Ordinal) ||
+                !string.Equals(_selected.FixedResolution ?? "", newRes, StringComparison.OrdinalIgnoreCase))
+            {
+                connectionParamsChanged = true;
+            }
+
             _selected.Name = string.IsNullOrWhiteSpace(_txtName.Text) ? cleanHost : _txtName.Text.Trim();
             _selected.Host = cleanHost;
             _selected.Port = finalPort;
-            _selected.Username = _txtUser.Text.Trim();
-            _selected.SetPassword(_txtPass.Text);
+            _selected.Username = newUser;
+            _selected.SetPassword(newPass);
             _selected.SetScaleMode(_rbSmartScale.Checked ? ScaleMode.SmartScale : ScaleMode.AutoRes);
-            _selected.FixedResolution = _cmbResolution.SelectedIndex <= 0 ? "" : _cmbResolution.SelectedItem.ToString();
+            _selected.FixedResolution = newRes;
 
             _config.AutoConnectOnStartup = _chkAutoConnect.Checked;
             ConfigStore.Save(_config);
@@ -587,12 +607,14 @@ namespace SilentRDP.UI
         private void DeleteSelectedProfile()
         {
             if (_selected == null) return;
+            string deletedId = _selected.Id;
             _config.Profiles.Remove(_selected);
-            if (_config.LastProfileId == _selected.Id)
+            if (_config.LastProfileId == deletedId)
             {
                 _config.LastProfileId = _config.Profiles.FirstOrDefault()?.Id ?? "";
             }
             ConfigStore.Save(_config);
+            ProfileDeleted?.Invoke(deletedId);
             ConfigChanged?.Invoke();
             RefreshProfileList();
             if (_config.Profiles.Count == 0)
@@ -603,10 +625,11 @@ namespace SilentRDP.UI
 
         private void SaveAndConnect()
         {
-            if (!ApplyEditorToSelected()) return;
+            bool connChanged;
+            if (!ApplyEditorToSelected(out connChanged)) return;
             var target = _selected;
             Hide();
-            ConnectRequested?.Invoke(target);
+            ConnectRequested?.Invoke(target, connChanged);
         }
 
         private void ListProfiles_DrawItem(object sender, DrawItemEventArgs e)
@@ -615,6 +638,8 @@ namespace SilentRDP.UI
             var profile = (RdpProfile)_listProfiles.Items[e.Index];
             bool selected = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
             bool isActive = profile.Id == _activeProfileId;
+            bool isLive = _liveProfileIds.Contains(profile.Id);
+            bool showDot = isActive || isLive;
 
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -635,13 +660,18 @@ namespace SilentRDP.UI
                 }
             }
 
-            if (isActive)
+            if (isLive)
             {
                 using (var dot = new SolidBrush(Theme.Success))
                     g.FillEllipse(dot, itemRect.X + 10, itemRect.Y + 16, 7, 7);
             }
+            else if (isActive)
+            {
+                using (var pen = new Pen(Theme.TextSecondary, 1.4f))
+                    g.DrawEllipse(pen, itemRect.X + 10, itemRect.Y + 16, 7, 7);
+            }
 
-            int textX = itemRect.X + (isActive ? 24 : 10);
+            int textX = itemRect.X + (showDot ? 24 : 10);
             TextRenderer.DrawText(g, profile.DisplayTitle, Theme.FontMedium(9f),
                 new Rectangle(textX, itemRect.Y + 4, itemRect.Width - (textX - itemRect.X) - 6, 18),
                 Theme.TextPrimary, TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);

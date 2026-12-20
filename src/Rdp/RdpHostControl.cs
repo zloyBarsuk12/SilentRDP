@@ -384,13 +384,7 @@ namespace SilentRDP.Rdp
                     }
                     else
                     {
-                        // Nudge mstscax.dll render surface by re-applying current SmartSizing state
-                        try
-                        {
-                            _client.AdvancedSettings9.SmartSizing = false;
-                            _client.AdvancedSettings9.SmartSizing = true;
-                        }
-                        catch { }
+                        EnsureSmartSizingEnabled();
                     }
                 }
             }
