@@ -66,6 +66,8 @@ namespace SilentRDP
 
         public const int GWL_STYLE = -16;
         public const int WS_VISIBLE = 0x10000000;
+        public const int WS_CLIPSIBLINGS = 0x04000000;
+        public const int WS_CLIPCHILDREN = 0x02000000;
         public const int WS_CAPTION = 0x00C00000;
         public const int WS_THICKFRAME = 0x00040000;
         public const int WS_MINIMIZEBOX = 0x00020000;
@@ -296,7 +298,8 @@ namespace SilentRDP
             if (hwnd == IntPtr.Zero) return;
             try
             {
-                const uint flags = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW | RDW_FRAME;
+                // Omit RDW_ERASE so RDP surface repaints smoothly without flashing black!
+                const uint flags = RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW;
                 RedrawWindow(hwnd, IntPtr.Zero, IntPtr.Zero, flags);
                 EnumChildWindows(hwnd, (child, lParam) =>
                 {

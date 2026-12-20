@@ -39,8 +39,21 @@ namespace SilentRDP.Rdp
 
         public RdpConnectionState ConnectionState => _state;
         public ScaleMode ScaleMode => _scaleMode;
+        public bool IsActiveTab { get; set; } = true;
         public int CurrentRemoteWidth { get; private set; }
         public int CurrentRemoteHeight { get; private set; }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                // WS_CLIPSIBLINGS lets multiple live RDP sessions stack cleanly in Z-order
+                // so switching tabs is an instant BringToFront() with zero SW_HIDE redraws!
+                cp.Style |= NativeMethods.WS_CLIPSIBLINGS | NativeMethods.WS_CLIPCHILDREN;
+                return cp;
+            }
+        }
 
         public RdpHostControl() : base(RdpClsids.MsRdpClient9NotSafeForScripting)
         {
@@ -133,15 +146,18 @@ namespace SilentRDP.Rdp
 
         public void SetScaleMode(ScaleMode mode)
         {
+            bool changed = _scaleMode != mode;
             _scaleMode = mode;
             EnsureSmartSizingEnabled();
+
+            if (!changed) return;
 
             if (_scaleMode == ScaleMode.AutoRes)
             {
                 _hasFixedInitialResolution = false;
                 if (_state == RdpConnectionState.Connected && _loginCompleted)
                 {
-                    TryApplyDynamicResolution(force: true);
+                    TryApplyDynamicResolution(force: false);
                 }
             }
             else
@@ -344,6 +360,7 @@ namespace SilentRDP.Rdp
         public void ScheduleResizeSync(bool userInitiated = false)
         {
             EnsureSmartSizingEnabled();
+            if (!IsActiveTab) return;
             if (userInitiated)
             {
                 _hasFixedInitialResolution = false;
@@ -351,6 +368,16 @@ namespace SilentRDP.Rdp
             if (_scaleMode != ScaleMode.AutoRes || _hasFixedInitialResolution) return;
             if (_state != RdpConnectionState.Connected || !_loginCompleted) return;
             if (Width < 200 || Height < 200) return;
+
+            // Avoid scheduling any remote display mode-set when resolution & DPI are already exact
+            int targetW, targetH;
+            ClampRdpSingleMonitorResolution(Width, Height, out targetW, out targetH);
+            uint dpi = IsHandleCreated ? NativeMethods.GetWindowDpiSafe(Handle) : 96;
+            uint desktopScale = NativeMethods.GetValidRdpDesktopScaleFactor(dpi);
+            if (targetW == _lastAppliedWidth && targetH == _lastAppliedHeight && desktopScale == _lastAppliedScaleFactor)
+            {
+                return;
+            }
 
             _resizeDebounceTimer.Stop();
             _resizeDebounceTimer.Start();
@@ -380,12 +407,12 @@ namespace SilentRDP.Rdp
             {
                 if (_client != null && _state == RdpConnectionState.Connected && _loginCompleted && _client.Connected == 1)
                 {
-                    // Ask mstscax.dll to resume display updates and resync the surface after minimize/restore
+                    // Resume display updates after OS minimize/restore without forcing a display mode-set if size didn't change
                     try { _client.SyncSessionDisplaySettings(); } catch { }
 
                     if (_scaleMode == ScaleMode.AutoRes && !_hasFixedInitialResolution)
                     {
-                        TryApplyDynamicResolution(force: true);
+                        TryApplyDynamicResolution(force: false);
                     }
                     else
                     {

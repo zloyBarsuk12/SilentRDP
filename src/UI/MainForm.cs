@@ -605,7 +605,8 @@ namespace SilentRDP.UI
             session = new RdpHostControl();
             ((System.ComponentModel.ISupportInitialize)session).BeginInit();
             session.Dock = DockStyle.Fill;
-            session.Visible = false;
+            session.Visible = true;
+            session.IsActiveTab = false;
             session.StateChanged += (st, msg) => OnSessionStateChanged(profileId, st, msg);
             _viewportPanel.Controls.Add(session);
             ((System.ComponentModel.ISupportInitialize)session).EndInit();
@@ -627,22 +628,18 @@ namespace SilentRDP.UI
 
             if (prevSession != null && prevSession != targetSession && !prevSession.IsDisposed)
             {
-                // Keep the previous RDP session alive in the background without disconnecting!
-                prevSession.Visible = false;
+                // Keep previous session Visible=true in Z-order behind the active tab (WS_CLIPSIBLINGS)
+                // so mstscax.dll NEVER receives SW_HIDE and NEVER discards its live frame buffer!
+                prevSession.IsActiveTab = false;
             }
 
             _currentProfile = profile;
             _activeRdp = targetSession;
+            targetSession.IsActiveTab = true;
             _config.LastProfileId = profile.Id;
             ConfigStore.Save(_config);
 
             Text = $"SilentRDP — {profile.DisplayTitle}";
-
-            // Ensure target session matches current viewport size (in case window resized while it was in background)
-            if (_viewportPanel.ClientSize.Width >= 200 && _viewportPanel.ClientSize.Height >= 200)
-            {
-                targetSession.Bounds = _viewportPanel.ClientRectangle;
-            }
 
             bool alreadyLive = !forceReconnect &&
                 (targetSession.ConnectionState == RdpConnectionState.Connected ||
@@ -651,15 +648,28 @@ namespace SilentRDP.UI
 
             if (alreadyLive)
             {
-                // Instant 0ms switch to an already-live background session!
+                // Instant Z-order swap (<1ms): ZERO SW_HIDE, ZERO RDW_ERASE, ZERO forced display mode-set!
                 _statusBackdrop.Visible = false;
-                targetSession.Visible = true;
+                if (!targetSession.Visible)
+                {
+                    targetSession.Visible = true;
+                }
+                if (_viewportPanel.ClientSize.Width >= 200 && _viewportPanel.ClientSize.Height >= 200 &&
+                    targetSession.Size != _viewportPanel.ClientSize)
+                {
+                    targetSession.Bounds = _viewportPanel.ClientRectangle;
+                }
                 targetSession.BringToFront();
-                targetSession.SetScaleMode(profile.GetScaleMode());
-                targetSession.WakeAndRefreshDisplay();
+
+                if (targetSession.ScaleMode != profile.GetScaleMode())
+                {
+                    targetSession.SetScaleMode(profile.GetScaleMode());
+                }
+                // Only syncs resolution if the window actually changed size while on another tab (otherwise no-op!)
+                targetSession.ScheduleResizeSync(userInitiated: false);
+
                 SyncProfileLists();
                 UpdateChromeState();
-                ApplyChromeMode();
                 if (targetSession.ConnectionState == RdpConnectionState.Connected && (_overlay == null || !_overlay.Visible))
                 {
                     targetSession.Focus();
@@ -669,7 +679,14 @@ namespace SilentRDP.UI
 
             // First connection, previously disconnected, or explicit reconnect (↻)
             _statusBackdrop.Visible = false;
-            targetSession.Visible = true;
+            if (!targetSession.Visible)
+            {
+                targetSession.Visible = true;
+            }
+            if (_viewportPanel.ClientSize.Width >= 200 && _viewportPanel.ClientSize.Height >= 200)
+            {
+                targetSession.Bounds = _viewportPanel.ClientRectangle;
+            }
             targetSession.BringToFront();
             if (!targetSession.IsHandleCreated)
             {
@@ -790,6 +807,14 @@ namespace SilentRDP.UI
             {
                 _activeRdp.Visible = showRdp;
                 if (showRdp) _activeRdp.BringToFront();
+            }
+            if (!showRdp)
+            {
+                // Hide background ActiveX controls only while the status card is visible so ActiveX can't bleed over it
+                foreach (var s in _sessions.Values)
+                {
+                    if (s != null && !s.IsDisposed) s.Visible = false;
+                }
             }
             _statusBackdrop.Visible = !showRdp;
             if (!showRdp) _statusBackdrop.BringToFront();
