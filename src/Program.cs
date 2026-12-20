@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading;
 using System.Windows.Forms;
 using SilentRDP.UI;
 
@@ -10,22 +11,35 @@ namespace SilentRDP
         [STAThread]
         private static void Main()
         {
-            try
+            bool createdNew;
+            using (var singleInstanceMutex = new Mutex(true, @"Local\SilentRDP.SingleInstance.v1", out createdNew))
             {
-                NativeMethods.SetProcessDpiAwarenessContext(NativeMethods.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-            }
-            catch
-            {
-                // Fallback handled by app.manifest
-            }
+                if (!createdNew)
+                {
+                    // Strictly one window: bring the existing SilentRDP window to the foreground and exit.
+                    NativeMethods.BroadcastActivateExistingInstance();
+                    return;
+                }
 
-            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-            Application.ThreadException += (s, e) => LogException(e.Exception);
-            AppDomain.CurrentDomain.UnhandledException += (s, e) => LogException(e.ExceptionObject as Exception);
+                try
+                {
+                    NativeMethods.SetProcessDpiAwarenessContext(NativeMethods.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+                }
+                catch
+                {
+                    // Fallback handled by app.manifest
+                }
 
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new MainForm());
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+                Application.ThreadException += (s, e) => LogException(e.Exception);
+                AppDomain.CurrentDomain.UnhandledException += (s, e) => LogException(e.ExceptionObject as Exception);
+
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.Run(new MainForm());
+
+                GC.KeepAlive(singleInstanceMutex);
+            }
         }
 
         private static void LogException(Exception ex)

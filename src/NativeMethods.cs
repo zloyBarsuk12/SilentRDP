@@ -60,6 +60,10 @@ namespace SilentRDP
         public const int SM_CYSIZEFRAME = 33;
         public const int SM_CXPADDEDBORDER = 92;
 
+        public const int SW_RESTORE = 9;
+        public static readonly IntPtr HWND_BROADCAST = new IntPtr(0xFFFF);
+        public static readonly int WM_SILENTRDP_ACTIVATE = RegisterWindowMessage("SilentRDP_ActivateExistingWindow_v1");
+
         public const int GWL_STYLE = -16;
         public const int WS_VISIBLE = 0x10000000;
         public const int WS_CAPTION = 0x00C00000;
@@ -130,6 +134,30 @@ namespace SilentRDP
 
         [DllImport("user32.dll")]
         public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        public static extern int RegisterWindowMessage(string lpString);
+
+        [DllImport("user32.dll")]
+        public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        public static void BroadcastActivateExistingInstance()
+        {
+            try
+            {
+                if (WM_SILENTRDP_ACTIVATE != 0)
+                {
+                    PostMessage(HWND_BROADCAST, WM_SILENTRDP_ACTIVATE, IntPtr.Zero, IntPtr.Zero);
+                }
+            }
+            catch { }
+        }
 
         [DllImport("user32.dll")]
         public static extern bool SetProcessDpiAwarenessContext(IntPtr value);

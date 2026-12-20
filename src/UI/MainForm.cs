@@ -20,6 +20,7 @@ namespace SilentRDP.UI
         private readonly TitleBarPanel _titleBar;
         private readonly Panel _viewportPanel;
         private readonly Dictionary<string, RdpHostControl> _sessions = new Dictionary<string, RdpHostControl>();
+        private readonly List<string> _tabOrder = new List<string>();
         private RdpHostControl _activeRdp;
         private readonly Panel _statusBackdrop;
         private readonly Label _lblStatusTitle;
@@ -70,10 +71,16 @@ namespace SilentRDP.UI
 
             RestoreSavedBounds();
 
-            // Compact 30px integrated top titlebar (used in windowed mode; entire middle drags natively!)
+            // Compact 30px integrated top titlebar (inline session tabs on left; entire middle drags natively!)
             _titleBar = new TitleBarPanel();
             _titleBar.ScaleModeSelected += OnScaleModeSelected;
             _titleBar.ProfileQuickSelected += p => SwitchToProfile(p, forceReconnect: false);
+            _titleBar.TabSelected += id =>
+            {
+                var p = _config.Profiles.FirstOrDefault(x => x.Id == id);
+                if (p != null) SwitchToProfile(p, forceReconnect: false);
+            };
+            _titleBar.TabCloseClicked += CloseTabByProfileId;
             _titleBar.DisconnectActiveClicked += DisconnectActiveSession;
             _titleBar.ReconnectClicked += () =>
             {
@@ -404,6 +411,7 @@ namespace SilentRDP.UI
                 _currentProfile = initial;
                 _lblStatusTitle.Text = initial.DisplayTitle;
                 _lblStatusDetail.Text = $"{initial.EndpointText} — нажмите «Подключиться»";
+                SyncProfileLists();
                 UpdateChromeState();
             }
 
@@ -463,6 +471,51 @@ namespace SilentRDP.UI
             var liveIds = GetLiveProfileIds();
             _titleBar?.SetProfiles(_config.Profiles, activeId, liveIds);
             _pill?.SetProfiles(_config.Profiles, activeId, liveIds);
+            SyncTabsBar();
+        }
+
+        private void SyncTabsBar()
+        {
+            if (_titleBar == null || _titleBar.IsDisposed) return;
+
+            var tabs = new List<SessionTabInfo>();
+            var added = new HashSet<string>();
+
+            // Keep open session tabs in stable creation order
+            foreach (string id in _tabOrder.ToList())
+            {
+                var prof = _config.Profiles.FirstOrDefault(p => p.Id == id);
+                RdpHostControl sess;
+                if (prof == null || !_sessions.TryGetValue(id, out sess) || sess == null || sess.IsDisposed)
+                {
+                    _tabOrder.Remove(id);
+                    continue;
+                }
+                added.Add(id);
+                tabs.Add(new SessionTabInfo
+                {
+                    ProfileId = prof.Id,
+                    Title = prof.DisplayTitle,
+                    Endpoint = prof.EndpointText,
+                    State = sess.ConnectionState,
+                    IsActive = _currentProfile != null && _currentProfile.Id == prof.Id
+                });
+            }
+
+            // If no active sessions yet, show the current/last profile as a single tab so the user sees it immediately
+            if (tabs.Count == 0 && _currentProfile != null)
+            {
+                tabs.Add(new SessionTabInfo
+                {
+                    ProfileId = _currentProfile.Id,
+                    Title = _currentProfile.DisplayTitle,
+                    Endpoint = _currentProfile.EndpointText,
+                    State = RdpConnectionState.Disconnected,
+                    IsActive = true
+                });
+            }
+
+            _titleBar.SetTabs(tabs);
         }
 
         private void UpdateChromeState()
@@ -558,6 +611,10 @@ namespace SilentRDP.UI
             ((System.ComponentModel.ISupportInitialize)session).EndInit();
 
             _sessions[profileId] = session;
+            if (!_tabOrder.Contains(profileId))
+            {
+                _tabOrder.Add(profileId);
+            }
             return session;
         }
 
@@ -628,15 +685,25 @@ namespace SilentRDP.UI
         private void DisconnectActiveSession()
         {
             if (_currentProfile == null) return;
-            string closingId = _currentProfile.Id;
-            RemoveSessionForProfile(closingId);
+            CloseTabByProfileId(_currentProfile.Id);
+        }
 
-            // If another live background session exists, switch to it cleanly
-            foreach (var kv in _sessions)
+        private void CloseTabByProfileId(string profileId)
+        {
+            if (string.IsNullOrEmpty(profileId)) return;
+            bool wasActive = _currentProfile != null && _currentProfile.Id == profileId;
+            RemoveSessionForProfile(profileId);
+
+            if (!wasActive) return;
+
+            // If another open tab exists, switch to it cleanly
+            for (int i = _tabOrder.Count - 1; i >= 0; i--)
             {
-                if (kv.Value != null && !kv.Value.IsDisposed && kv.Value.ConnectionState != RdpConnectionState.Disconnected)
+                string nextId = _tabOrder[i];
+                RdpHostControl nextSess;
+                if (_sessions.TryGetValue(nextId, out nextSess) && nextSess != null && !nextSess.IsDisposed)
                 {
-                    var nextProfile = _config.Profiles.FirstOrDefault(p => p.Id == kv.Key);
+                    var nextProfile = _config.Profiles.FirstOrDefault(p => p.Id == nextId);
                     if (nextProfile != null)
                     {
                         SwitchToProfile(nextProfile, forceReconnect: false);
@@ -648,7 +715,7 @@ namespace SilentRDP.UI
             _activeRdp = null;
             _statusBackdrop.Visible = true;
             _statusBackdrop.BringToFront();
-            _lblStatusTitle.Text = _currentProfile.DisplayTitle;
+            _lblStatusTitle.Text = _currentProfile != null ? _currentProfile.DisplayTitle : "SilentRDP";
             _lblStatusDetail.Text = "Сессия завершена";
             _btnQuickConnect.Enabled = true;
             SyncProfileLists();
@@ -658,6 +725,7 @@ namespace SilentRDP.UI
         private void RemoveSessionForProfile(string profileId)
         {
             if (string.IsNullOrEmpty(profileId)) return;
+            _tabOrder.Remove(profileId);
             RdpHostControl session;
             if (_sessions.TryGetValue(profileId, out session))
             {
@@ -681,6 +749,7 @@ namespace SilentRDP.UI
         {
             var all = _sessions.Values.ToList();
             _sessions.Clear();
+            _tabOrder.Clear();
             _activeRdp = null;
             foreach (var s in all)
             {
@@ -879,6 +948,19 @@ namespace SilentRDP.UI
 
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == NativeMethods.WM_SILENTRDP_ACTIVATE && NativeMethods.WM_SILENTRDP_ACTIVATE != 0)
+            {
+                if (WindowState == FormWindowState.Minimized)
+                {
+                    WindowState = FormWindowState.Normal;
+                }
+                Show();
+                Activate();
+                NativeMethods.SetForegroundWindow(Handle);
+                m.Result = IntPtr.Zero;
+                return;
+            }
+
             if (m.Msg == NativeMethods.WM_NCCALCSIZE && m.WParam != IntPtr.Zero)
             {
                 // Window has no WS_CAPTION; returning 0 makes the entire window client area with zero OS titlebar.

@@ -270,12 +270,16 @@ namespace SilentRDP.Rdp
                 adv.AudioRedirectionMode = 2; // 2 = Do not play audio
                 adv.AudioCaptureRedirectionMode = false;
 
+                // Keep RDP strictly embedded inside our single window (never pop out into a standalone mstsc window)
+                try { _client.FullScreen = false; } catch { }
+
                 // Keep Windows hotkeys working naturally while focused in remote desktop
                 try
                 {
                     var sec = _client.SecuredSettings2;
                     if (sec != null)
                     {
+                        sec.FullScreen = 0;
                         sec.AudioRedirectionMode = 2;
                         sec.KeyboardHookMode = 2; // Apply Windows key combos only in fullscreen, or 1 = on remote
                     }
@@ -288,6 +292,7 @@ namespace SilentRDP.Rdp
                     var ns5 = GetOcx() as IMsRdpClientNonScriptable5;
                     if (ns5 != null)
                     {
+                        SafeCall(() => ns5.put_UIParentWindowHandle(Handle));
                         SafeCall(() => ns5.put_ShowRedirectionWarningDialog(false));
                         SafeCall(() => ns5.put_PromptForCredentials(!hasPassword));
                         SafeCall(() => ns5.put_NegotiateSecurityLayer(true));
