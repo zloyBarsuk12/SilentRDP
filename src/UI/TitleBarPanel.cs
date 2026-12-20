@@ -56,6 +56,8 @@ namespace SilentRDP.UI
             MinimumSize = new Size(0, BarHeight);
             Dock = DockStyle.Top;
             BackColor = Theme.BgSurface;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+                     ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
             DoubleBuffered = true;
 
             _toolTip = new ToolTip { InitialDelay = 250, AutoPopDelay = 4000 };

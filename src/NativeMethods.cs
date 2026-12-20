@@ -60,6 +60,8 @@ namespace SilentRDP
         public const int SM_CYSIZEFRAME = 33;
         public const int SM_CXPADDEDBORDER = 92;
 
+        public const int GWL_STYLE = -16;
+        public const int WS_VISIBLE = 0x10000000;
         public const int WS_CAPTION = 0x00C00000;
         public const int WS_THICKFRAME = 0x00040000;
         public const int WS_MINIMIZEBOX = 0x00020000;
@@ -140,6 +142,12 @@ namespace SilentRDP
 
         [DllImport("user32.dll")]
         public static extern int GetSystemMetricsForDpi(int nIndex, uint dpi);
+
+        [DllImport("user32.dll")]
+        public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll")]
+        public static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
 
         [DllImport("user32.dll")]
         public static extern bool IsZoomed(IntPtr hWnd);

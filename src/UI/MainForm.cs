@@ -728,6 +728,49 @@ namespace SilentRDP.UI
                 return;
             }
 
+            if (m.Msg == NativeMethods.WM_NCPAINT)
+            {
+                // Suppress legacy Windows 95 GDI non-client border & [_][□][X] button painting completely.
+                m.Result = IntPtr.Zero;
+                return;
+            }
+
+            if (m.Msg == NativeMethods.WM_NCACTIVATE)
+            {
+                if (NativeMethods.IsIconic(Handle))
+                {
+                    base.WndProc(ref m);
+                    return;
+                }
+                // Allow activation state transition without invoking DefWindowProc's legacy caption painter.
+                m.Result = new IntPtr(1);
+                return;
+            }
+
+            if (m.Msg == NativeMethods.WM_SETTEXT || m.Msg == NativeMethods.WM_SETICON)
+            {
+                // Chromium ScopedRedrawLock pattern: DefWindowProc(WM_SETTEXT/WM_SETICON) bypasses WM_NCPAINT
+                // and paints legacy Win95 caption chrome directly onto the window DC unless WS_VISIBLE is cleared briefly.
+                int style = IsHandleCreated ? NativeMethods.GetWindowLong(Handle, NativeMethods.GWL_STYLE) : 0;
+                bool wasVisible = (style & NativeMethods.WS_VISIBLE) != 0;
+                if (wasVisible)
+                {
+                    NativeMethods.SetWindowLong(Handle, NativeMethods.GWL_STYLE, style & ~NativeMethods.WS_VISIBLE);
+                }
+                try
+                {
+                    base.WndProc(ref m);
+                }
+                finally
+                {
+                    if (wasVisible)
+                    {
+                        NativeMethods.SetWindowLong(Handle, NativeMethods.GWL_STYLE, style);
+                    }
+                }
+                return;
+            }
+
             if (m.Msg == NativeMethods.WM_GETMINMAXINFO && !_isFullscreen && m.LParam != IntPtr.Zero)
             {
                 var mmi = (NativeMethods.MINMAXINFO)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.MINMAXINFO));
