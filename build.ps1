@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$Version = ""
 )
 
@@ -22,7 +22,11 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     }
 }
 $CleanVer = $Version.TrimStart('v', 'V')
-$AssemblyVer = if ($CleanVer -match '^\d+\.\d+\.\d+$') { "$CleanVer.0" } else { "1.0.0.0" }
+if ($CleanVer -notmatch '^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$' -or
+    ($CleanVer.Split('.') | Where-Object { [int]$_ -gt 65534 })) {
+    throw "Invalid release version."
+}
+$AssemblyVer = "$CleanVer.0"
 
 New-Item -ItemType Directory -Force -Path $DistDir, $AssetsDir | Out-Null
 

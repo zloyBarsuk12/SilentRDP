@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using SilentRDP.Models;
 using System.Threading;
 using System.Windows.Forms;
 using SilentRDP.UI;
@@ -36,7 +37,15 @@ namespace SilentRDP
 
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new MainForm());
+                AppConfig config;
+                try { config = ConfigStore.Load(); }
+                catch (Exception ex)
+                {
+                    MessageBox.Show("Не удалось открыть profiles.json. Файл сохранён без изменений. " +
+                        "Проверьте копию profiles.json.bak. " + ex.Message, "SilentRDP");
+                    return;
+                }
+                Application.Run(new MainForm(config));
 
                 GC.KeepAlive(singleInstanceMutex);
             }

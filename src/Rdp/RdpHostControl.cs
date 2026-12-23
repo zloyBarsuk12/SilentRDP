@@ -20,9 +20,8 @@ namespace SilentRDP.Rdp
         private ConnectionPointCookie _cookie;
         private EventSink _sink;
         private readonly Timer _resizeDebounceTimer;
-        private readonly Timer _postLoginResizeTimer;
         private readonly Timer _pendingConnectFallbackTimer;
-        private readonly Timer _wakeRefreshTimer;
+        public Func<bool> CanResizeSession { get; set; }
 
         private ScaleMode _scaleMode = ScaleMode.AutoRes;
         private RdpConnectionState _state = RdpConnectionState.Disconnected;
@@ -34,6 +33,10 @@ namespace SilentRDP.Rdp
         private bool _intentionalDisconnect;
         private bool _hasFixedInitialResolution;
 
+        public RdpProfile ConnectionProfile { get; private set; }
+        public string DisplayStatus { get; private set; } = "Подключение";
+        public Action<string> Diagnostic { get; set; }
+        private int _sinkError;
         public event Action<RdpConnectionState, string> StateChanged;
         public event Action<int, int> RemoteSizeChanged;
 
@@ -61,17 +64,7 @@ namespace SilentRDP.Rdp
             _resizeDebounceTimer.Tick += (s, e) =>
             {
                 _resizeDebounceTimer.Stop();
-                TryApplyDynamicResolution(force: false);
-            };
-
-            _postLoginResizeTimer = new Timer { Interval = 550 };
-            _postLoginResizeTimer.Tick += (s, e) =>
-            {
-                _postLoginResizeTimer.Stop();
-                if (_scaleMode == ScaleMode.AutoRes && !_hasFixedInitialResolution)
-                {
-                    TryApplyDynamicResolution(force: true);
-                }
+                TryApplyDynamicResolution();
             };
 
             _pendingConnectFallbackTimer = new Timer { Interval = 1800 };
@@ -92,13 +85,6 @@ namespace SilentRDP.Rdp
                     _intentionalDisconnect = false;
                     ConnectProfile(next);
                 }
-            };
-
-            _wakeRefreshTimer = new Timer { Interval = 160 };
-            _wakeRefreshTimer.Tick += (s, e) =>
-            {
-                _wakeRefreshTimer.Stop();
-                PerformWakeRefreshNow();
             };
         }
 
@@ -121,8 +107,10 @@ namespace SilentRDP.Rdp
                 _sink = new EventSink(this);
                 _cookie = new ConnectionPointCookie(GetOcx(), _sink, typeof(IMsTscAxEvents));
             }
-            catch
+            catch (Exception ex)
             {
+                _sinkError = ex.HResult;
+                Diagnostic?.Invoke($"events 0x{_sinkError:X8}");
                 _cookie = null;
             }
         }
@@ -146,6 +134,7 @@ namespace SilentRDP.Rdp
 
         public void SetScaleMode(ScaleMode mode)
         {
+            if (ConnectionProfile?.LockResolution == true) return;
             bool changed = _scaleMode != mode;
             _scaleMode = mode;
             EnsureSmartSizingEnabled();
@@ -157,7 +146,7 @@ namespace SilentRDP.Rdp
                 _hasFixedInitialResolution = false;
                 if (_state == RdpConnectionState.Connected && _loginCompleted)
                 {
-                    TryApplyDynamicResolution(force: false);
+                    ScheduleResizeSync();
                 }
             }
             else
@@ -188,8 +177,12 @@ namespace SilentRDP.Rdp
 
             string cleanHost;
             int port;
-            RdpProfile.ParseHostAndPort(profile.Host, profile.Port, out cleanHost, out port);
-            if (string.IsNullOrWhiteSpace(cleanHost))
+            if (_cookie == null)
+            {
+                SetState(RdpConnectionState.Disconnected, $"Недоступны события RDP (0x{_sinkError:X8}).");
+                return;
+            }
+            if (!RdpProfile.ParseHostAndPort(profile.Host, profile.Port, out cleanHost, out port))
             {
                 SetState(RdpConnectionState.Disconnected, "Укажите IP-адрес или имя компьютера.");
                 return;
@@ -215,6 +208,8 @@ namespace SilentRDP.Rdp
 
             _intentionalDisconnect = false;
             _loginCompleted = false;
+            ConnectionProfile = profile.Snapshot();
+            DisplayStatus = "Начальное разрешение";
             _scaleMode = profile.GetScaleMode();
 
             try
@@ -266,7 +261,7 @@ namespace SilentRDP.Rdp
                 // Silent connection without popups when password is saved; keep NLA enabled for modern Windows hosts
                 adv.EnableCredSspSupport = true;
                 adv.NegotiateSecurityLayer = true;
-                adv.AuthenticationLevel = 0; // Suppress untrusted certificate dialogs
+                adv.AuthenticationLevel = (uint)(profile.RequireTrustedServer ? 1 : 2);
                 adv.DisplayConnectionBar = false;
                 adv.GrabFocusOnConnect = true;
                 adv.EnableAutoReconnect = true;
@@ -302,7 +297,7 @@ namespace SilentRDP.Rdp
                 }
                 catch { }
 
-                // Suppress any non-scriptable security/credential prompt dialogs
+                // Keep server authentication and credential warnings available.
                 try
                 {
                     var ns5 = GetOcx() as IMsRdpClientNonScriptable5;
@@ -315,7 +310,7 @@ namespace SilentRDP.Rdp
                         SafeCall(() => ns5.put_EnableCredSspSupport(true));
                         SafeCall(() => ns5.put_RedirectDynamicDrives(false));
                         SafeCall(() => ns5.put_RedirectDynamicDevices(false));
-                        SafeCall(() => ns5.put_WarnAboutSendingCredentials(false));
+                        SafeCall(() => ns5.put_WarnAboutSendingCredentials(true));
                         SafeCall(() => ns5.put_WarnAboutClipboardRedirection(false));
                         SafeCall(() => ns5.put_WarnAboutPrinterRedirection(false));
                         SafeCall(() => ns5.put_PromptForCredsOnClient(!hasPassword));
@@ -338,9 +333,7 @@ namespace SilentRDP.Rdp
         public void DisconnectSafe()
         {
             _resizeDebounceTimer.Stop();
-            _postLoginResizeTimer.Stop();
             _pendingConnectFallbackTimer.Stop();
-            _wakeRefreshTimer.Stop();
             _pendingConnectProfile = null;
             _intentionalDisconnect = true;
             _loginCompleted = false;
@@ -359,15 +352,13 @@ namespace SilentRDP.Rdp
 
         public void ScheduleResizeSync(bool userInitiated = false)
         {
-            EnsureSmartSizingEnabled();
+            CancelResizeSync();
             if (!IsActiveTab) return;
             if (userInitiated)
             {
                 _hasFixedInitialResolution = false;
             }
-            if (_scaleMode != ScaleMode.AutoRes || _hasFixedInitialResolution) return;
-            if (_state != RdpConnectionState.Connected || !_loginCompleted) return;
-            if (Width < 200 || Height < 200) return;
+            if (!CanApplyResolution()) return;
 
             // Avoid scheduling any remote display mode-set when resolution & DPI are already exact
             int targetW, targetH;
@@ -379,57 +370,33 @@ namespace SilentRDP.Rdp
                 return;
             }
 
-            _resizeDebounceTimer.Stop();
             _resizeDebounceTimer.Start();
         }
 
-        public void WakeAndRefreshDisplay()
+        public void CancelResizeSync()
         {
-            if (IsDisposed || !IsHandleCreated) return;
-            if (Width < 200 || Height < 200) return;
-
-            EnsureSmartSizingEnabled();
-            NativeMethods.ForceRedrawTree(Handle);
-            Invalidate(true);
-
-            _wakeRefreshTimer.Stop();
-            _wakeRefreshTimer.Start();
+            _resizeDebounceTimer.Stop();
         }
 
-        private void PerformWakeRefreshNow()
+        private bool CanApplyResolution()
         {
-            if (IsDisposed || !IsHandleCreated) return;
-            if (Width < 200 || Height < 200) return;
+            return IsActiveTab && !IsDisposed && IsHandleCreated && Visible &&
+                Width >= 200 && Height >= 200 && _scaleMode == ScaleMode.AutoRes &&
+                !_hasFixedInitialResolution && _state == RdpConnectionState.Connected &&
+                _loginCompleted && (CanResizeSession == null || CanResizeSession());
+        }
 
-            EnsureSmartSizingEnabled();
-
-            try
-            {
-                if (_client != null && _state == RdpConnectionState.Connected && _loginCompleted && _client.Connected == 1)
-                {
-                    // Resume display updates after OS minimize/restore without forcing a display mode-set if size didn't change
-                    try { _client.SyncSessionDisplaySettings(); } catch { }
-
-                    if (_scaleMode == ScaleMode.AutoRes && !_hasFixedInitialResolution)
-                    {
-                        TryApplyDynamicResolution(force: false);
-                    }
-                    else
-                    {
-                        EnsureSmartSizingEnabled();
-                    }
-                }
-            }
-            catch { }
-
-            NativeMethods.ForceRedrawTree(Handle);
-            Invalidate(true);
-            Update();
+        public void RequestLocalRepaint()
+        {
+            if (IsActiveTab && IsHandleCreated && Visible && !IsDisposed)
+                NativeMethods.InvalidateRdpSurface(Handle);
         }
 
         protected override void SetBoundsCore(int x, int y, int width, int height, BoundsSpecified specified)
         {
-            // Never collapse mstscax.dll ActiveX surface to 0x0 during window minimize (prevents black screen on restore)
+            // Keep inactive controls at their last size until SwitchToProfile fits them.
+            if (!IsActiveTab && _loginCompleted) return;
+            // Do not collapse the ActiveX surface during minimization.
             if ((width < 100 || height < 100) && Width >= 100 && Height >= 100)
             {
                 return;
@@ -456,17 +423,17 @@ namespace SilentRDP.Rdp
             catch { }
         }
 
-        private void TryApplyDynamicResolution(bool force)
+        private void TryApplyDynamicResolution()
         {
-            if (_client == null || _state != RdpConnectionState.Connected || !_loginCompleted) return;
-            if (Width < 200 || Height < 200) return;
+            // A tab switch, minimize or drag may have happened since scheduling.
+            if (_client == null || !CanApplyResolution()) return;
 
             int newW, newH;
             ClampRdpSingleMonitorResolution(Width, Height, out newW, out newH);
             uint dpi = NativeMethods.GetWindowDpiSafe(Handle);
             uint desktopScale = NativeMethods.GetValidRdpDesktopScaleFactor(dpi);
 
-            if (!force && newW == _lastAppliedWidth && newH == _lastAppliedHeight && desktopScale == _lastAppliedScaleFactor)
+            if (newW == _lastAppliedWidth && newH == _lastAppliedHeight && desktopScale == _lastAppliedScaleFactor)
             {
                 return;
             }
@@ -491,20 +458,24 @@ namespace SilentRDP.Rdp
                 _lastAppliedWidth = newW;
                 _lastAppliedHeight = newH;
                 _lastAppliedScaleFactor = desktopScale;
+                DisplayStatus = "Auto-Res";
+                Diagnostic?.Invoke($"resize {newW}x{newH} {desktopScale}%");
                 CurrentRemoteWidth = newW;
                 CurrentRemoteHeight = newH;
-                EnsureSmartSizingEnabled();
                 RemoteSizeChanged?.Invoke(newW, newH);
             }
-            catch
+            catch (Exception ex)
             {
-                // Older remote hosts may not support dynamic resolution; SmartSizing stays active smoothly.
+                DisplayStatus = $"Smart • ошибка Auto-Res 0x{ex.HResult:X8}";
+                Diagnostic?.Invoke($"resize failed 0x{ex.HResult:X8}");
+                RemoteSizeChanged?.Invoke(CurrentRemoteWidth, CurrentRemoteHeight);
             }
         }
 
         private void SetState(RdpConnectionState state, string message)
         {
             _state = state;
+            Diagnostic?.Invoke("state " + state);
             if (IsHandleCreated && InvokeRequired)
             {
                 BeginInvoke(new Action(() => StateChanged?.Invoke(state, message)));
@@ -531,17 +502,13 @@ namespace SilentRDP.Rdp
             _loginCompleted = true;
             SetState(RdpConnectionState.Connected, "Сессия активна");
             EnsureSmartSizingEnabled();
-            if (_scaleMode == ScaleMode.AutoRes && !_hasFixedInitialResolution)
-            {
-                _postLoginResizeTimer.Stop();
-                _postLoginResizeTimer.Start();
-            }
+            ScheduleInitialSync();
         }
 
         private void HandleOnDisconnected(int discReason)
         {
+            Diagnostic?.Invoke("disconnect " + discReason);
             _resizeDebounceTimer.Stop();
-            _postLoginResizeTimer.Stop();
             _pendingConnectFallbackTimer.Stop();
             _loginCompleted = false;
 
@@ -570,6 +537,7 @@ namespace SilentRDP.Rdp
 
         private void HandleOnAutoReconnecting(int attempt)
         {
+            Diagnostic?.Invoke("retry " + attempt);
             SetState(RdpConnectionState.Reconnecting, $"Переподключение (попытка {attempt})...");
         }
 
@@ -578,11 +546,14 @@ namespace SilentRDP.Rdp
             _loginCompleted = true;
             SetState(RdpConnectionState.Connected, "Соединение восстановлено");
             EnsureSmartSizingEnabled();
-            if (_scaleMode == ScaleMode.AutoRes && !_hasFixedInitialResolution)
-            {
-                _postLoginResizeTimer.Stop();
-                _postLoginResizeTimer.Start();
-            }
+            ScheduleInitialSync();
+        }
+
+        private void ScheduleInitialSync()
+        {
+            // Initial desktop dimensions do not negotiate the monitor's DPI.
+            _lastAppliedScaleFactor = 0;
+            ScheduleResizeSync();
         }
 
         private void HandleOnLogonError(int lError)
@@ -595,6 +566,7 @@ namespace SilentRDP.Rdp
 
         private void HandleOnRemoteSizeChange(int w, int h)
         {
+            Diagnostic?.Invoke($"remote {w}x{h}");
             CurrentRemoteWidth = w;
             CurrentRemoteHeight = h;
             RemoteSizeChanged?.Invoke(w, h);
@@ -678,9 +650,7 @@ namespace SilentRDP.Rdp
             if (disposing)
             {
                 _resizeDebounceTimer.Dispose();
-                _postLoginResizeTimer.Dispose();
                 _pendingConnectFallbackTimer.Dispose();
-                _wakeRefreshTimer.Dispose();
             }
             base.Dispose(disposing);
         }

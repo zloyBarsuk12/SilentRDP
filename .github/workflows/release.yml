@@ -25,20 +25,23 @@ jobs:
       - name: Resolve version
         id: ver
         shell: pwsh
+        env:
+          REQUESTED: ${{ inputs.version }}
         run: |
-          if ("${{ github.ref_type }}" -eq "tag") {
-            $v = "${{ github.ref_name }}".TrimStart('v', 'V')
-          } elseif (-not [string]::IsNullOrWhiteSpace("${{ inputs.version }}")) {
-            $v = "${{ inputs.version }}".TrimStart('v', 'V')
-          } else {
-            $v = (Get-Content VERSION -Raw).Trim()
-          }
+          $v = (Get-Content VERSION -Raw).Trim()
+          if ($v -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid VERSION' }
+          if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -cne "v$v") { throw 'Tag mismatch' }
+          if ($env:REQUESTED -and $env:REQUESTED -ne $v) { throw 'Version mismatch' }
           echo "version=$v" >> $env:GITHUB_OUTPUT
           echo "tag=v$v" >> $env:GITHUB_OUTPUT
 
       - name: Build portable executable and installer
         shell: pwsh
-        run: .\build.ps1 -Version "${{ steps.ver.outputs.version }}"
+        run: .\build.ps1
+
+      - name: Test configuration, installer and updates
+        shell: pwsh
+        run: .\tests\CoreTest.ps1
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -54,15 +57,16 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = "${{ steps.ver.outputs.tag }}"
+          $tag = $env:GITHUB_REF_NAME
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag dist/SilentRDP-Setup.exe dist/SilentRDP.exe dist/checksums.txt --clobber
           } else {
+            $notes = if (Test-Path "RELEASES/$tag.md") { @('--notes-file', "RELEASES/$tag.md") } else { @('--generate-notes') }
             gh release create $tag `
               dist/SilentRDP-Setup.exe `
               dist/SilentRDP.exe `
               dist/checksums.txt `
               --title "SilentRDP $tag" `
-              --generate-notes
+              @notes
           }

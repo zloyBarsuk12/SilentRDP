@@ -11,7 +11,7 @@ using SilentRDP.Updater;
 
 namespace SilentRDP.UI
 {
-    public sealed class MainForm : Form
+    public sealed class MainForm : Form, IMessageFilter
     {
         private const int ResizeEdgeGrip = 6;
         private const int CornerResizeGrip = 14;
@@ -35,6 +35,7 @@ namespace SilentRDP.UI
         private UpdateInfo _availableUpdate;
         private bool _isUpdating;
         private bool _isFullscreen;
+        private bool _inSizeMove;
         private Rectangle _restoreBounds;
         private Rectangle _trackedNormalBounds;
         private FormWindowState _restoreWindowState;
@@ -55,9 +56,26 @@ namespace SilentRDP.UI
             }
         }
 
-        public MainForm()
+        private bool _restoringWindow;
+
+        protected override void SetBoundsCore(int x, int y, int width, int height, BoundsSpecified specified)
         {
-            _config = ConfigStore.Load();
+            // Windows has already restored the window. Form.RestoreWindowBoundsIfNecessary
+            // can add WS_THICKFRAME again even though WM_NCCALCSIZE removes that frame.
+            if (_restoringWindow && WindowState == FormWindowState.Normal &&
+                Size == _trackedNormalBounds.Size && width > Width && width - Width == height - Height &&
+                width - Width <= 2 * NativeMethods.GetResizeBorderX(Handle) &&
+                x == Left && y == Top)
+            {
+                width = Width;
+                height = Height;
+            }
+            base.SetBoundsCore(x, y, width, height, specified);
+        }
+
+        public MainForm(AppConfig config)
+        {
+            _config = config;
 
             Text = "SilentRDP";
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
@@ -198,10 +216,6 @@ namespace SilentRDP.UI
             Activated += (s, e) =>
             {
                 if (_titleBar.Visible) _titleBar.Invalidate(true);
-                if (WindowState != FormWindowState.Minimized && _activeRdp != null && _activeRdp.Visible && _activeRdp.IsHandleCreated)
-                {
-                    NativeMethods.ForceRedrawTree(_activeRdp.Handle);
-                }
             };
             Move += (s, e) =>
             {
@@ -222,47 +236,25 @@ namespace SilentRDP.UI
 
                     if (WindowState == FormWindowState.Minimized)
                     {
+                        _activeRdp?.CancelResizeSync();
                         return;
                     }
 
                     bool restoredFromMinimized = prevState == FormWindowState.Minimized;
 
-                    if (restoredFromMinimized && WindowState == FormWindowState.Normal && !_isFullscreen &&
-                        IsHandleCreated && _trackedNormalBounds.Width >= MinimumSize.Width && _trackedNormalBounds.Height >= MinimumSize.Height)
-                    {
-                        Rectangle targetRestore = _trackedNormalBounds;
-                        BeginInvoke(new Action(() =>
-                        {
-                            if (!IsDisposed && IsHandleCreated && !_isFullscreen && WindowState == FormWindowState.Normal)
-                            {
-                                NativeMethods.SetWindowPos(
-                                    Handle,
-                                    IntPtr.Zero,
-                                    targetRestore.X,
-                                    targetRestore.Y,
-                                    targetRestore.Width,
-                                    targetRestore.Height,
-                                    NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
-                                _trackedNormalBounds = targetRestore;
-                            }
-                        }));
-                    }
-
                     ApplyChromeMode();
+                    ApplyWindowFrameAttributes();
+                    _activeRdp?.ScheduleResizeSync();
 
                     if (restoredFromMinimized)
                     {
-                        ApplyWindowFrameAttributes();
-                        _activeRdp?.WakeAndRefreshDisplay();
+                        // Let Windows restore the original placement. Queue one local paint
+                        // after layout without changing the server's display configuration.
+                        _activeRdp?.RequestLocalRepaint();
                         if (_activeRdp != null && _activeRdp.ConnectionState == RdpConnectionState.Connected && (_overlay == null || !_overlay.Visible))
                         {
                             _activeRdp.Focus();
                         }
-                    }
-                    else if (WindowState == FormWindowState.Maximized || prevState == FormWindowState.Maximized)
-                    {
-                        ApplyWindowFrameAttributes();
-                        _activeRdp?.WakeAndRefreshDisplay();
                     }
                 }
 
@@ -278,7 +270,18 @@ namespace SilentRDP.UI
                     SyncOverlays();
                 }
             };
-            ResizeEnd += (s, e) => _activeRdp?.ScheduleResizeSync(userInitiated: true);
+            Size beforeMove = Size.Empty;
+            ResizeBegin += (s, e) =>
+            {
+                beforeMove = ClientSize;
+                _inSizeMove = true;
+                _activeRdp?.CancelResizeSync();
+            };
+            ResizeEnd += (s, e) =>
+            {
+                _inSizeMove = false;
+                _activeRdp?.ScheduleResizeSync(userInitiated: beforeMove != ClientSize);
+            };
             FormClosing += MainForm_FormClosing;
         }
 
@@ -384,8 +387,23 @@ namespace SilentRDP.UI
 
             _overlay = new ProfilesOverlayForm(this, _config);
             _overlay.ConnectRequested += (p, forceReconnect) => SwitchToProfile(p, forceReconnect);
-            _overlay.ProfileDeleted += RemoveSessionForProfile;
-            _overlay.ConfigChanged += SyncProfileLists;
+            _overlay.ProfileDeleted += ForgetConnection;
+            _overlay.ConnectionEdited += ForgetConnection;
+            _overlay.ConfigChanged += () =>
+            {
+                if (_currentProfile != null)
+                {
+                    _currentProfile = _config.Profiles.Find(p => p.Id == _currentProfile.Id);
+                    if (_currentProfile != null)
+                    {
+                        _activeRdp?.SetScaleMode(_currentProfile.GetScaleMode());
+                        Text = $"SilentRDP — {_currentProfile.DisplayTitle}";
+                    }
+                }
+                SyncProfileLists();
+                UpdateChromeState();
+                UpdateDiagnostics();
+            };
             _overlay.InstallUpdateRequested += BeginSelfUpdate;
             _overlay.VisibleChanged += (s, ev) => ApplyChromeMode();
 
@@ -397,10 +415,17 @@ namespace SilentRDP.UI
             SyncProfileLists();
             ApplyChromeMode();
 
+            Application.AddMessageFilter(this);
+            Disposed += (s, args) => { Application.RemoveMessageFilter(this); _heartbeat.Dispose(); };
+            UpdateDiagnostics();
             var initial = _config.GetLastOrFirstProfile();
-            if (initial != null && _config.AutoConnectOnStartup)
+            var startup = _config.StartupProfiles().ToList();
+            if (startup.Count > 0)
             {
-                SwitchToProfile(initial, forceReconnect: false);
+                string activeId = _config.LastProfileId;
+                foreach (var p in startup) SwitchToProfile(p, false);
+                var preferred = startup.Find(p => p.Id == activeId);
+                if (preferred != null && preferred != _currentProfile) SwitchToProfile(preferred, false);
             }
             else if (initial == null)
             {
@@ -578,7 +603,6 @@ namespace SilentRDP.UI
                 if (IsDisposed) return;
 
                 _overlay?.SetUpdateProgress("Перезапуск...", true);
-                DisconnectAllSessions();
                 GitHubUpdater.LaunchInstallerForSelfUpdate(installerPath, Application.ExecutablePath);
                 Application.Exit();
             }
@@ -603,11 +627,20 @@ namespace SilentRDP.UI
 
             string profileId = profile.Id;
             session = new RdpHostControl();
+            session.CanResizeSession = () => !_inSizeMove && WindowState != FormWindowState.Minimized &&
+                IsHandleCreated && !NativeMethods.IsIconic(Handle);
             ((System.ComponentModel.ISupportInitialize)session).BeginInit();
             session.Dock = DockStyle.Fill;
             session.Visible = true;
             session.IsActiveTab = false;
-            session.StateChanged += (st, msg) => OnSessionStateChanged(profileId, st, msg);
+            session.Diagnostic = LogDiagnostic;
+            session.RemoteSizeChanged += (w, h) => { if (session == _activeRdp) UpdateDisplayInfo(); };
+            session.StateChanged += (st, msg) =>
+            {
+                RdpHostControl current;
+                if (_sessions.TryGetValue(profileId, out current) && current == session)
+                    OnSessionStateChanged(profileId, st, msg);
+            };
             _viewportPanel.Controls.Add(session);
             ((System.ComponentModel.ISupportInitialize)session).EndInit();
 
@@ -631,6 +664,7 @@ namespace SilentRDP.UI
                 // Keep previous session Visible=true in Z-order behind the active tab (WS_CLIPSIBLINGS)
                 // so mstscax.dll NEVER receives SW_HIDE and NEVER discards its live frame buffer!
                 prevSession.IsActiveTab = false;
+                prevSession.CancelResizeSync();
             }
 
             _currentProfile = profile;
@@ -641,7 +675,7 @@ namespace SilentRDP.UI
 
             Text = $"SilentRDP — {profile.DisplayTitle}";
 
-            bool alreadyLive = !forceReconnect &&
+            bool alreadyLive = !forceReconnect && profile.SameConnection(targetSession.ConnectionProfile) &&
                 (targetSession.ConnectionState == RdpConnectionState.Connected ||
                  targetSession.ConnectionState == RdpConnectionState.Connecting ||
                  targetSession.ConnectionState == RdpConnectionState.Reconnecting);
@@ -697,6 +731,23 @@ namespace SilentRDP.UI
             _titleBar.UpdateState(RdpConnectionState.Connecting, profile.DisplayTitle, profile.GetScaleMode(), WindowState == FormWindowState.Maximized);
             _pill.UpdateState(RdpConnectionState.Connecting, profile.DisplayTitle, profile.GetScaleMode(), _isFullscreen);
             targetSession.ConnectProfile(profile);
+        }
+
+        private void ForgetConnection(string id)
+        {
+            bool active = _currentProfile?.Id == id;
+            if (active) _currentProfile = null;
+            RemoveSessionForProfile(id);
+            if (!active) return;
+            Text = "SilentRDP";
+            var next = _tabOrder.AsEnumerable().Reverse().Select(key => _config.Profiles.Find(p => p.Id == key))
+                .FirstOrDefault(p => p != null && _sessions[p.Id].ConnectionState != RdpConnectionState.Disconnected);
+            if (next != null) { SwitchToProfile(next, false); return; }
+            _statusBackdrop.Visible = true;
+            _statusBackdrop.BringToFront();
+            _lblStatusTitle.Text = "SilentRDP";
+            _lblStatusDetail.Text = "Выберите компьютер для подключения.";
+            _btnQuickConnect.Enabled = true;
         }
 
         private void DisconnectActiveSession()
@@ -781,6 +832,11 @@ namespace SilentRDP.UI
 
         private void OnScaleModeSelected(ScaleMode mode)
         {
+            if (_currentProfile?.LockResolution == true && mode == ScaleMode.AutoRes)
+            {
+                MessageBox.Show(this, "Снимите флажок «Сохранять разрешение» в настройках компьютера.", "SilentRDP");
+                return;
+            }
             _activeRdp?.SetScaleMode(mode);
             if (_currentProfile != null)
             {
@@ -832,17 +888,85 @@ namespace SilentRDP.UI
             }
         }
 
+        public bool PreFilterMessage(ref Message m)
+        {
+            const int WM_KEYDOWN = 0x100;
+            if (m.Msg != WM_KEYDOWN || m.WParam.ToInt32() != (int)Keys.Tab ||
+                (ModifierKeys & (Keys.Control | Keys.Alt)) != Keys.Control ||
+                ActiveForm != this || _overlay.Visible || _tabOrder.Count < 2) return false;
+            CycleTab((ModifierKeys & Keys.Shift) == 0 ? 1 : -1);
+            return true;
+        }
+
+        private void CycleTab(int step)
+        {
+            int index = _tabOrder.IndexOf(_currentProfile?.Id);
+            string id = _tabOrder[(index + step + _tabOrder.Count) % _tabOrder.Count];
+            var next = _config.Profiles.Find(p => p.Id == id);
+            if (next != null) SwitchToProfile(next, false);
+        }
+
+        private void UpdateDisplayInfo()
+        {
+            var host = _activeRdp;
+            if (_overlay == null) return;
+            if (host == null || host.ConnectionState != RdpConnectionState.Connected || host.CurrentRemoteWidth <= 0)
+            {
+                _overlay.SetDisplayInfo("Активного подключения нет");
+                return;
+            }
+            double zoom = 100.0 * host.Width / host.CurrentRemoteWidth;
+            string mode = host.ConnectionProfile?.LockResolution == true ? "Фиксированное" :
+                host.ScaleMode == ScaleMode.SmartScale ? "Smart" : host.DisplayStatus;
+            _overlay.SetDisplayInfo($"Активный сеанс   {host.CurrentRemoteWidth} × {host.CurrentRemoteHeight}   •   " +
+                $"Масштаб по ширине {zoom:0}%   •   DPI {NativeMethods.GetWindowDpiSafe(host.Handle)}   •   {mode}");
+        }
+
+        private readonly Timer _heartbeat = new Timer { Interval = 1000 };
+        private int _previousTick;
+
+        private void UpdateDiagnostics()
+        {
+            _heartbeat.Stop();
+            _heartbeat.Tick -= Heartbeat;
+            if (!_config.Diagnostics) return;
+            _previousTick = Environment.TickCount;
+            _heartbeat.Tick += Heartbeat;
+            _heartbeat.Start();
+        }
+
+        private void Heartbeat(object sender, EventArgs e)
+        {
+            int now = Environment.TickCount;
+            uint delay = unchecked((uint)(now - _previousTick));
+            _previousTick = now;
+            if (delay > 3000) LogDiagnostic($"UI gap {delay} ms");
+        }
+
+        private void LogDiagnostic(string entry)
+        {
+            if (!_config.Diagnostics) return;
+            try
+            {
+                string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SilentRDP");
+                System.IO.Directory.CreateDirectory(dir);
+                string file = System.IO.Path.Combine(dir, "diagnostics.log");
+                if (System.IO.File.Exists(file) && new System.IO.FileInfo(file).Length >= 1048576)
+                    System.IO.File.WriteAllText(file, "");
+                System.IO.File.AppendAllText(file, $"{DateTime.UtcNow:O} {entry}{Environment.NewLine}");
+            }
+            catch (System.IO.IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
         private void OpenProfilesOverlay()
         {
+            UpdateDisplayInfo();
             _overlay?.OpenForHost(_currentProfile?.Id, GetLiveProfileIds());
         }
 
         private void MinimizeWindowNative()
         {
-            if (_isFullscreen)
-            {
-                ToggleFullscreen();
-            }
             WindowState = FormWindowState.Minimized;
         }
 
@@ -967,17 +1091,29 @@ namespace SilentRDP.UI
                 _config.WindowHeight = b.Height;
                 _config.WindowMaximized = WindowState == FormWindowState.Maximized;
             }
+            _config.OpenTabs = _tabOrder.Where(id => _sessions.ContainsKey(id) &&
+                _sessions[id].ConnectionState != RdpConnectionState.Disconnected).ToList();
             ConfigStore.Save(_config);
             DisconnectAllSessions();
         }
 
         protected override void WndProc(ref Message m)
         {
+            const int WM_WINDOWPOSCHANGED = 0x0047;
+            if (m.Msg == WM_WINDOWPOSCHANGED && _lastAppliedWindowState == FormWindowState.Minimized &&
+                !_restoringWindow && !NativeMethods.IsIconic(Handle))
+            {
+                _restoringWindow = true;
+                try { base.WndProc(ref m); }
+                finally { _restoringWindow = false; }
+                return;
+            }
+
             if (m.Msg == NativeMethods.WM_SILENTRDP_ACTIVATE && NativeMethods.WM_SILENTRDP_ACTIVATE != 0)
             {
                 if (WindowState == FormWindowState.Minimized)
                 {
-                    WindowState = FormWindowState.Normal;
+                    NativeMethods.ShowWindow(Handle, NativeMethods.SW_RESTORE);
                 }
                 Show();
                 Activate();

@@ -33,7 +33,15 @@ namespace SilentRDP.UI
         private readonly Label _lblVersion;
         private readonly ModernButton _btnUpdateAction;
 
+        private readonly CheckBox _locked = new CheckBox();
+        private readonly CheckBox _trusted = new CheckBox();
+        private readonly CheckBox _restore = new CheckBox();
+        private readonly CheckBox _diagnostics = new CheckBox();
+        private readonly Label _display = new Label();
+        private bool _passwordUnreadable;
         private RdpProfile _selected;
+        public event Action<string> ConnectionEdited;
+        public void SetDisplayInfo(string info) { _display.Text = info; }
         private string _activeProfileId = "";
         private HashSet<string> _liveProfileIds = new HashSet<string>();
         private UpdateInfo _pendingUpdate;
@@ -56,6 +64,7 @@ namespace SilentRDP.UI
             Opacity = 0.96;
             DoubleBuffered = true;
             KeyPreview = true;
+            AutoScroll = true;
 
             // Clicking dimmed backdrop closes overlay
             Click += (s, e) => CloseOverlay();
@@ -76,7 +85,7 @@ namespace SilentRDP.UI
 
             _card = new Panel
             {
-                Size = new Size(760, 468),
+                Size = new Size(760, 566),
                 BackColor = Theme.BgSurface
             };
             _card.Paint += Card_Paint;
@@ -122,7 +131,7 @@ namespace SilentRDP.UI
             _listProfiles = new ListBox
             {
                 Location = new Point(20, 96),
-                Size = new Size(212, 276),
+                Size = new Size(212, 300),
                 BackColor = Theme.BgInput,
                 ForeColor = Theme.TextPrimary,
                 BorderStyle = BorderStyle.None,
@@ -138,7 +147,7 @@ namespace SilentRDP.UI
             _lblVersion = new Label
             {
                 Text = $"SilentRDP v{AppInfo.CurrentVersion}",
-                Location = new Point(20, 384),
+                Location = new Point(20, 413),
                 Size = new Size(212, 18),
                 ForeColor = Theme.TextMuted,
                 Font = Theme.FontMono(8.2f)
@@ -149,7 +158,7 @@ namespace SilentRDP.UI
             {
                 Text = "Проверить обновления",
                 Size = new Size(212, 34),
-                Location = new Point(20, 412),
+                Location = new Point(20, 504),
                 NormalColor = Theme.BgCard,
                 HoverColor = Theme.BgHover,
                 BorderColor = Theme.Border,
@@ -246,22 +255,26 @@ namespace SilentRDP.UI
             };
             _card.Controls.Add(_chkAutoConnect);
 
-            // Policy banner (fixed per user requirements)
-            var lblPolicy = new Label
+            AddOption(_locked, "Сохранять разрешение", rx, 342);
+            AddOption(_trusted, "Только доверенный сервер", rx + 244, 342);
+            AddOption(_restore, "Восстанавливать вкладки", rx, 370);
+            AddOption(_diagnostics, "Журнал диагностики", rx + 244, 370);
+            _chkAutoConnect.CheckedChanged += (s, e) => _restore.Enabled = _chkAutoConnect.Checked;
+            _locked.CheckedChanged += (s, e) =>
             {
-                Text = "✓ Только буфер обмена  •  Звук и диски отключены  •  Без запросов",
-                Location = new Point(rx, 346),
-                Size = new Size(colW, 24),
-                AutoEllipsis = true,
-                ForeColor = Theme.Success,
-                Font = Theme.FontRegular(8.5f)
+                _rbAutoRes.Enabled = !_locked.Checked;
+                if (_locked.Checked) _rbSmartScale.Checked = true;
             };
-            _card.Controls.Add(lblPolicy);
+            _display.SetBounds(20, 455, 718, 26);
+            _display.ForeColor = Theme.TextSecondary;
+            _display.Font = Theme.FontRegular(9f);
+            _display.AutoEllipsis = true;
+            _card.Controls.Add(_display);
 
             _lblHint = new Label
             {
                 Text = "",
-                Location = new Point(rx, 374),
+                Location = new Point(rx, 411),
                 Size = new Size(colW, 22),
                 AutoEllipsis = true,
                 ForeColor = Theme.Warning,
@@ -274,7 +287,7 @@ namespace SilentRDP.UI
             {
                 Text = "Удалить",
                 Size = new Size(92, 34),
-                Location = new Point(rx, 412),
+                Location = new Point(rx, 504),
                 NormalColor = Theme.BgCard,
                 HoverColor = Theme.DangerHover,
                 BorderColor = Theme.Border,
@@ -286,7 +299,7 @@ namespace SilentRDP.UI
             {
                 Text = "Сохранить",
                 Size = new Size(110, 34),
-                Location = new Point(rx + 236, 412),
+                Location = new Point(rx + 236, 504),
                 NormalColor = Theme.BgCard,
                 HoverColor = Theme.BgHover,
                 BorderColor = Theme.Border
@@ -305,7 +318,7 @@ namespace SilentRDP.UI
             {
                 Text = "Подключиться",
                 Size = new Size(126, 34),
-                Location = new Point(rx + 356, 412),
+                Location = new Point(rx + 356, 504),
                 NormalColor = Theme.Primary,
                 HoverColor = Theme.PrimaryHover,
                 DrawBorder = false,
@@ -436,6 +449,16 @@ namespace SilentRDP.UI
             }
         }
 
+        private void AddOption(CheckBox box, string label, int x, int y)
+        {
+            box.Text = label;
+            box.Location = new Point(x, y);
+            box.AutoSize = true;
+            box.Font = Theme.FontRegular(9f);
+            box.ForeColor = Theme.TextPrimary;
+            _card.Controls.Add(box);
+        }
+
         public void OpenForHost(string activeProfileId, HashSet<string> liveProfileIds = null)
         {
             _activeProfileId = activeProfileId ?? "";
@@ -443,6 +466,10 @@ namespace SilentRDP.UI
             SyncBoundsToHost();
 
             _chkAutoConnect.Checked = _config.AutoConnectOnStartup;
+            _restore.Enabled = _chkAutoConnect.Checked;
+            _restore.Checked = _config.RestoreTabs;
+            _diagnostics.Checked = _config.Diagnostics;
+            _lblHint.Text = "";
             RefreshProfileList(selectId: !string.IsNullOrEmpty(_activeProfileId) ? _activeProfileId : _config.LastProfileId);
 
             if (_config.Profiles.Count == 0)
@@ -450,7 +477,6 @@ namespace SilentRDP.UI
                 AddNewProfile();
             }
 
-            _lblHint.Text = "";
             if (!Visible)
             {
                 Show(_hostForm);
@@ -467,14 +493,20 @@ namespace SilentRDP.UI
             Size cs = _hostForm.ClientSize;
             Bounds = new Rectangle(origin.X, origin.Y, Math.Max(320, cs.Width), Math.Max(260, cs.Height));
 
-            int cardW = Math.Min(760, Width - 24);
-            int cardH = Math.Min(468, Height - 24);
-            _card.Location = new Point(Math.Max(12, (Width - cardW) / 2), Math.Max(12, (Height - cardH) / 2));
+            _card.Location = new Point(Math.Max(12, (Width - _card.Width) / 2) + AutoScrollPosition.X,
+                Math.Max(12, (Height - _card.Height) / 2) + AutoScrollPosition.Y);
+        }
+
+        private void ApplyPreferences()
+        {
+            _config.AutoConnectOnStartup = _chkAutoConnect.Checked;
+            _config.RestoreTabs = _restore.Checked;
+            _config.Diagnostics = _diagnostics.Checked;
         }
 
         public void CloseOverlay()
         {
-            _config.AutoConnectOnStartup = _chkAutoConnect.Checked;
+            ApplyPreferences();
             ConfigStore.Save(_config);
             ConfigChanged?.Invoke();
             Hide();
@@ -524,8 +556,9 @@ namespace SilentRDP.UI
                 PreferredScaleMode = "AutoRes",
                 FixedResolution = ""
             };
-            _config.Profiles.Add(p);
-            RefreshProfileList(p.Id);
+            RefreshProfileList();
+            _listProfiles.Items.Add(p);
+            _listProfiles.SelectedItem = p;
             _txtHost.Focus();
         }
 
@@ -538,7 +571,12 @@ namespace SilentRDP.UI
             _txtHost.Text = _selected.Host ?? "";
             _txtPort.Text = (_selected.Port > 0 ? _selected.Port : 3389).ToString();
             _txtUser.Text = _selected.Username ?? "";
-            _txtPass.Text = _selected.GetPassword();
+            _passwordUnreadable = false;
+            _txtPass.Text = "";
+            try { _txtPass.Text = _selected.GetPassword(); }
+            catch (System.Security.Cryptography.CryptographicException) { _passwordUnreadable = true; }
+            _trusted.Checked = _selected.RequireTrustedServer;
+            _locked.Checked = _selected.LockResolution;
             _txtPass.UseSystemPasswordChar = true;
 
             bool isSmart = _selected.GetScaleMode() == ScaleMode.SmartScale;
@@ -549,8 +587,9 @@ namespace SilentRDP.UI
             int idx = _cmbResolution.Items.IndexOf(res);
             _cmbResolution.SelectedIndex = idx >= 0 ? idx : 0;
 
-            _btnDelete.Enabled = _config.Profiles.Count > 0;
-            _lblHint.Text = "";
+            _btnDelete.Enabled = _config.Profiles.Contains(_selected);
+            _lblHint.ForeColor = Theme.Warning;
+            _lblHint.Text = _passwordUnreadable ? "Пароль недоступен. Введите новый или оставьте поле пустым." : "";
         }
 
         private bool ApplyEditorToSelected(out bool connectionParamsChanged)
@@ -562,44 +601,59 @@ namespace SilentRDP.UI
                 connectionParamsChanged = true;
             }
 
-            int parsedPort = 3389;
-            int.TryParse(_txtPort.Text.Trim(), out parsedPort);
+            int parsedPort, finalPort;
             string cleanHost;
-            int finalPort;
-            RdpProfile.ParseHostAndPort(_txtHost.Text, parsedPort, out cleanHost, out finalPort);
-
-            if (string.IsNullOrWhiteSpace(cleanHost))
+            _lblHint.ForeColor = Theme.Warning;
+            if (!RdpProfile.ValidPort(_txtPort.Text.Trim(), out parsedPort) ||
+                !RdpProfile.ParseHostAndPort(_txtHost.Text, parsedPort, out cleanHost, out finalPort))
             {
-                _lblHint.ForeColor = Theme.Warning;
-                _lblHint.Text = "Введите IP-адрес или имя компьютера.";
-                _txtHost.Focus();
+                _lblHint.Text = "Проверьте адрес и порт (1–65535). Для IPv6 используйте [адрес]:порт.";
                 return false;
             }
-
-            string newUser = _txtUser.Text.Trim();
-            string newPass = _txtPass.Text;
-            string newRes = _cmbResolution.SelectedIndex <= 0 ? "" : _cmbResolution.SelectedItem.ToString();
-
-            if (!string.Equals(_selected.Host ?? "", cleanHost, StringComparison.OrdinalIgnoreCase) ||
-                _selected.Port != finalPort ||
-                !string.Equals(_selected.Username ?? "", newUser, StringComparison.Ordinal) ||
-                !string.Equals(_selected.GetPassword() ?? "", newPass ?? "", StringComparison.Ordinal) ||
-                !string.Equals(_selected.FixedResolution ?? "", newRes, StringComparison.OrdinalIgnoreCase))
+            var next = _selected.Snapshot();
+            next.Name = string.IsNullOrWhiteSpace(_txtName.Text) ? cleanHost : _txtName.Text.Trim();
+            next.Host = cleanHost;
+            next.Port = finalPort;
+            next.Username = _txtUser.Text.Trim();
+            next.LockResolution = _locked.Checked;
+            next.RequireTrustedServer = _trusted.Checked;
+            next.FixedResolution = _cmbResolution.SelectedIndex <= 0 ? "" : _cmbResolution.SelectedItem.ToString();
+            if (next.LockResolution && next.FixedResolution.Length == 0)
             {
-                connectionParamsChanged = true;
+                _lblHint.Text = "Выберите разрешение, которое нужно сохранить.";
+                return false;
             }
-
-            _selected.Name = string.IsNullOrWhiteSpace(_txtName.Text) ? cleanHost : _txtName.Text.Trim();
-            _selected.Host = cleanHost;
-            _selected.Port = finalPort;
-            _selected.Username = newUser;
-            _selected.SetPassword(newPass);
-            _selected.SetScaleMode(_rbSmartScale.Checked ? ScaleMode.SmartScale : ScaleMode.AutoRes);
-            _selected.FixedResolution = newRes;
-
-            _config.AutoConnectOnStartup = _chkAutoConnect.Checked;
-            ConfigStore.Save(_config);
-            RefreshProfileList(_selected.Id);
+            next.SetScaleMode(_rbSmartScale.Checked ? ScaleMode.SmartScale : ScaleMode.AutoRes);
+            try
+            {
+                if (_passwordUnreadable ? _txtPass.Text.Length > 0 : _selected.GetPassword() != _txtPass.Text)
+                    next.SetPassword(_txtPass.Text);
+            }
+            catch (System.Security.Cryptography.CryptographicException)
+            {
+                _lblHint.Text = "Windows не смогла сохранить пароль. Профиль не изменён.";
+                return false;
+            }
+            int index = _config.Profiles.IndexOf(_selected);
+            connectionParamsChanged = !_selected.SameConnection(next);
+            if (connectionParamsChanged && _liveProfileIds.Contains(next.Id) &&
+                MessageBox.Show(this, "Изменение подключения закроет текущий сеанс этого компьютера. Продолжить?",
+                    "SilentRDP", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return false;
+            ApplyPreferences();
+            if (index < 0) _config.Profiles.Add(next);
+            else _config.Profiles[index] = next;
+            if (!ConfigStore.Save(_config))
+            {
+                if (index < 0) _config.Profiles.Remove(next);
+                else _config.Profiles[index] = _selected;
+                return false;
+            }
+            if (connectionParamsChanged && index >= 0)
+            {
+                _liveProfileIds.Remove(next.Id);
+                ConnectionEdited?.Invoke(next.Id);
+            }
+            RefreshProfileList(next.Id);
             ConfigChanged?.Invoke();
             return true;
         }
@@ -608,12 +662,21 @@ namespace SilentRDP.UI
         {
             if (_selected == null) return;
             string deletedId = _selected.Id;
-            _config.Profiles.Remove(_selected);
+            int index = _config.Profiles.IndexOf(_selected);
+            if (index < 0) return;
+            string previous = _config.LastProfileId;
+            _config.Profiles.RemoveAt(index);
             if (_config.LastProfileId == deletedId)
             {
                 _config.LastProfileId = _config.Profiles.FirstOrDefault()?.Id ?? "";
             }
-            ConfigStore.Save(_config);
+            if (!ConfigStore.Save(_config))
+            {
+                _config.Profiles.Insert(index, _selected);
+                _config.LastProfileId = previous;
+                return;
+            }
+            _liveProfileIds.Remove(deletedId);
             ProfileDeleted?.Invoke(deletedId);
             ConfigChanged?.Invoke();
             RefreshProfileList();
@@ -690,7 +753,7 @@ namespace SilentRDP.UI
             {
                 g.DrawRectangle(pen, 0, 0, _card.Width - 1, _card.Height - 1);
                 g.DrawLine(pen, 0, 46, _card.Width, 46);
-                g.DrawLine(pen, 244, 46, 244, _card.Height);
+                g.DrawLine(pen, 244, 46, 244, 440);
             }
         }
     }

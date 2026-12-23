@@ -29,10 +29,7 @@ namespace SilentRDP
         public const uint SWP_FRAMECHANGED = 0x0020;
 
         public const uint RDW_INVALIDATE = 0x0001;
-        public const uint RDW_ERASE = 0x0004;
         public const uint RDW_ALLCHILDREN = 0x0080;
-        public const uint RDW_UPDATENOW = 0x0100;
-        public const uint RDW_FRAME = 0x0400;
 
         public const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
 
@@ -191,11 +188,6 @@ namespace SilentRDP
         [DllImport("user32.dll")]
         public static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
 
-        public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
-
-        [DllImport("user32.dll")]
-        public static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
-
         [DllImport("user32.dll")]
         public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
 
@@ -293,21 +285,9 @@ namespace SilentRDP
             catch { }
         }
 
-        public static void ForceRedrawTree(IntPtr hwnd)
+        public static void InvalidateRdpSurface(IntPtr hwnd)
         {
-            if (hwnd == IntPtr.Zero) return;
-            try
-            {
-                // Omit RDW_ERASE so RDP surface repaints smoothly without flashing black!
-                const uint flags = RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW;
-                RedrawWindow(hwnd, IntPtr.Zero, IntPtr.Zero, flags);
-                EnumChildWindows(hwnd, (child, lParam) =>
-                {
-                    RedrawWindow(child, IntPtr.Zero, IntPtr.Zero, flags);
-                    return true;
-                }, IntPtr.Zero);
-            }
-            catch { }
+            RedrawWindow(hwnd, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_ALLCHILDREN);
         }
 
         public static bool IsMonitorAutoHideTaskbar(IntPtr hwnd)

@@ -114,6 +114,9 @@ namespace SilentRDP.Updater
                     var checksumAsset = assets.FirstOrDefault(a =>
                         string.Equals(a.Name, AppInfo.ChecksumsAssetName, StringComparison.OrdinalIgnoreCase));
 
+                    if (string.IsNullOrWhiteSpace(checksumAsset?.BrowserDownloadUrl))
+                        throw new InvalidDataException("В релизе отсутствует checksums.txt.");
+
                     return new UpdateInfo
                     {
                         Version = $"{remoteVer.Major}.{remoteVer.Minor}.{remoteVer.Build}",
@@ -137,7 +140,9 @@ namespace SilentRDP.Updater
                     throw new InvalidOperationException("Нет ссылки на установщик обновления.");
                 }
 
-                string tempDir = Path.Combine(Path.GetTempPath(), "SilentRDP-Updates");
+                if (string.IsNullOrWhiteSpace(update.ChecksumsDownloadUrl))
+                    throw new InvalidDataException("Не указана контрольная сумма обновления.");
+                string tempDir = Path.Combine(Path.GetTempPath(), "SilentRDP-Updates", Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(tempDir);
                 string filePath = Path.Combine(tempDir, $"SilentRDP-Setup-{update.Version}.exe");
                 if (File.Exists(filePath))
@@ -177,38 +182,34 @@ namespace SilentRDP.Updater
                     }
                 }
 
-                // Verify SHA256 strictly when checksums.txt is published with the release
-                if (!string.IsNullOrWhiteSpace(update.ChecksumsDownloadUrl))
-                {
-                    string expectedHash = TryFetchExpectedSha256(update.ChecksumsDownloadUrl, AppInfo.InstallerAssetName);
-                    if (string.IsNullOrEmpty(expectedHash))
-                    {
-                        try { File.Delete(filePath); } catch { }
-                        throw new InvalidDataException("Не удалось загрузить или проверить контрольную сумму SHA-256 обновления (checksums.txt).");
-                    }
-
-                    string actualHash = ComputeFileSha256(filePath);
-                    if (!string.Equals(expectedHash, actualHash, StringComparison.OrdinalIgnoreCase))
-                    {
-                        try { File.Delete(filePath); } catch { }
-                        throw new InvalidDataException("Контрольная сумма SHA-256 обновления не совпала.");
-                    }
-                }
-
+                string expected = TryFetchExpectedSha256(update.ChecksumsDownloadUrl, AppInfo.InstallerAssetName);
+                try { VerifyInstaller(filePath, expected); }
+                catch { File.Delete(filePath); throw; }
                 return filePath;
             });
+        }
+
+        internal static void VerifyInstaller(string path, string expected)
+        {
+            if (string.IsNullOrWhiteSpace(expected) ||
+                !string.Equals(expected, ComputeFileSha256(path), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Не удалось подтвердить SHA-256 обновления.");
         }
 
         public static void LaunchInstallerForSelfUpdate(string installerPath, string currentExePath)
         {
             int pid = Process.GetCurrentProcess().Id;
             string args = $"--update --pid {pid} --target \"{currentExePath}\"";
-            Process.Start(new ProcessStartInfo
+            using (var installer = Process.Start(new ProcessStartInfo
             {
                 FileName = installerPath,
                 Arguments = args,
-                UseShellExecute = true
-            });
+                UseShellExecute = false
+            }))
+            {
+                if (installer == null || installer.WaitForExit(300))
+                    throw new IOException("Не удалось запустить установщик обновления.");
+            }
         }
 
         public static bool TryParseSemVer(string raw, out Version version)

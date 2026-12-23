@@ -157,12 +157,7 @@ namespace SilentRDP.Installer
             {
                 try
                 {
-                    if (File.Exists(backupPath)) File.Delete(backupPath);
-                    if (File.Exists(destinationExePath))
-                    {
-                        File.Move(destinationExePath, backupPath);
-                    }
-                    File.Move(tempPath, destinationExePath);
+                    CommitPayload(tempPath, destinationExePath, backupPath);
                     if (File.Exists(backupPath))
                     {
                         try { File.Delete(backupPath); } catch { }
@@ -187,6 +182,12 @@ namespace SilentRDP.Installer
             catch { }
 
             throw new IOException("Не удалось заменить SilentRDP.exe (файл занят): " + lastError?.Message, lastError);
+        }
+
+        internal static void CommitPayload(string source, string destination, string backup)
+        {
+            if (File.Exists(destination)) File.Replace(source, destination, backup);
+            else File.Move(source, destination);
         }
 
         public static void CopySelfAsUninstaller()

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Linq;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
@@ -42,9 +44,22 @@ namespace SilentRDP.Models
         [DataMember]
         public string FixedResolution { get; set; } = ""; // "" = по размеру окна, or "1920x1080"
 
+        [DataMember] public bool LockResolution { get; set; }
+        [DataMember] public bool RequireTrustedServer { get; set; }
+
+        public RdpProfile Snapshot() => (RdpProfile)MemberwiseClone();
+
+        public bool SameConnection(RdpProfile other)
+        {
+            return other != null && string.Equals(Host, other.Host, StringComparison.OrdinalIgnoreCase)
+                && Port == other.Port && Username == other.Username && EncryptedPassword == other.EncryptedPassword
+                && FixedResolution == other.FixedResolution && LockResolution == other.LockResolution
+                && RequireTrustedServer == other.RequireTrustedServer;
+        }
+
         public ScaleMode GetScaleMode()
         {
-            return string.Equals(PreferredScaleMode, "SmartScale", StringComparison.OrdinalIgnoreCase)
+            return LockResolution || string.Equals(PreferredScaleMode, "SmartScale", StringComparison.OrdinalIgnoreCase)
                 ? ScaleMode.SmartScale
                 : ScaleMode.AutoRes;
         }
@@ -78,30 +93,45 @@ namespace SilentRDP.Models
             get
             {
                 if (string.IsNullOrWhiteSpace(Host)) return "";
-                return Port == 3389 || Port <= 0 ? Host.Trim() : $"{Host.Trim()}:{Port}";
+                if (Port == 3389 || Port <= 0) return Host.Trim();
+                return Host.Contains(":") ? $"[{Host.Trim()}]:{Port}" : $"{Host.Trim()}:{Port}";
             }
         }
 
-        public static void ParseHostAndPort(string rawHost, int fallbackPort, out string cleanHost, out int port)
+        public static bool ParseHostAndPort(string rawHost, int fallbackPort, out string cleanHost, out int port)
         {
             cleanHost = (rawHost ?? "").Trim();
-            port = fallbackPort > 0 && fallbackPort <= 65535 ? fallbackPort : 3389;
-
-            if (string.IsNullOrEmpty(cleanHost)) return;
-
-            // Support IPv4/hostname with :port (skip bare IPv6 with multiple colons unless bracketed)
-            int firstColon = cleanHost.IndexOf(':');
-            int lastColon = cleanHost.LastIndexOf(':');
-            if (firstColon > 0 && firstColon == lastColon)
+            port = fallbackPort;
+            if (cleanHost.Length == 0 || port < 1 || port > 65535) return false;
+            if (cleanHost.StartsWith("["))
             {
-                string portPart = cleanHost.Substring(lastColon + 1).Trim();
-                int parsed;
-                if (int.TryParse(portPart, out parsed) && parsed > 0 && parsed <= 65535)
-                {
-                    port = parsed;
-                    cleanHost = cleanHost.Substring(0, lastColon).Trim();
-                }
+                int end = cleanHost.IndexOf(']');
+                if (end < 2) return false;
+                string rest = cleanHost.Substring(end + 1);
+                cleanHost = cleanHost.Substring(1, end - 1);
+                if (rest.Length > 0 && (!rest.StartsWith(":") || !ValidPort(rest.Substring(1), out port))) return false;
+                return IsIPv6(cleanHost);
             }
+            int colon = cleanHost.IndexOf(':');
+            if (colon >= 0)
+            {
+                if (colon != cleanHost.LastIndexOf(':')) return IsIPv6(cleanHost);
+                if (!ValidPort(cleanHost.Substring(colon + 1), out port)) return false;
+                cleanHost = cleanHost.Substring(0, colon).Trim();
+            }
+            return cleanHost.Length > 0 && !cleanHost.Any(char.IsWhiteSpace) && cleanHost.IndexOfAny(new[] {'[', ']'}) < 0;
+        }
+
+        private static bool IsIPv6(string host)
+        {
+            IPAddress ip;
+            return IPAddress.TryParse(host, out ip) && ip.AddressFamily == AddressFamily.InterNetworkV6;
+        }
+
+        public static bool ValidPort(string value, out int port)
+        {
+            return int.TryParse(value, System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out port) && port > 0 && port <= 65535;
         }
     }
 
@@ -126,10 +156,30 @@ namespace SilentRDP.Models
         [DataMember]
         public bool AutoHideTitleBar { get; set; } = false;
 
+        [DataMember] public bool RestoreTabs { get; set; }
+        [DataMember] public bool Diagnostics { get; set; }
+        [DataMember] public List<string> OpenTabs { get; set; } = new List<string>();
+
+        public IEnumerable<RdpProfile> StartupProfiles()
+        {
+            if (!AutoConnectOnStartup) yield break;
+            if (RestoreTabs)
+            {
+                foreach (string id in (OpenTabs ?? new List<string>()).Distinct())
+                {
+                    var p = Profiles.FirstOrDefault(x => x.Id == id);
+                    if (p != null) yield return p;
+                }
+                yield break;
+            }
+            var last = GetLastOrFirstProfile();
+            if (last != null) yield return last;
+        }
+
         [OnDeserializing]
         private void OnDeserializing(StreamingContext context)
         {
-            Profiles = new List<RdpProfile>();
+            OpenTabs = new List<string>();
             LastProfileId = "";
             AutoConnectOnStartup = true;
             CheckUpdatesOnStartup = true;
@@ -175,9 +225,9 @@ namespace SilentRDP.Models
                 byte[] encrypted = ProtectedData.Protect(plainBytes, Entropy, DataProtectionScope.CurrentUser);
                 return Convert.ToBase64String(encrypted);
             }
-            catch
+            catch (Exception ex)
             {
-                return "";
+                throw new CryptographicException("Не удалось обработать пароль Windows DPAPI.", ex);
             }
         }
 
@@ -190,9 +240,9 @@ namespace SilentRDP.Models
                 byte[] plainBytes = ProtectedData.Unprotect(encrypted, Entropy, DataProtectionScope.CurrentUser);
                 return Encoding.UTF8.GetString(plainBytes);
             }
-            catch
+            catch (Exception ex)
             {
-                return "";
+                throw new CryptographicException("Не удалось обработать пароль Windows DPAPI.", ex);
             }
         }
     }
@@ -210,44 +260,50 @@ namespace SilentRDP.Models
 
         public static string ConfigFilePath => Path.Combine(ConfigDirectory, "profiles.json");
 
-        public static AppConfig Load()
+        public static AppConfig Load() => Read(ConfigFilePath);
+
+        internal static AppConfig Read(string path)
         {
             try
             {
-                if (!File.Exists(ConfigFilePath)) return new AppConfig();
-                using (var fs = File.OpenRead(ConfigFilePath))
+                using (var fs = File.OpenRead(path))
                 {
-                    var serializer = new DataContractJsonSerializer(typeof(AppConfig));
-                    var cfg = serializer.ReadObject(fs) as AppConfig;
-                    if (cfg == null) return new AppConfig();
-                    if (cfg.Profiles == null) cfg.Profiles = new List<RdpProfile>();
+                    var cfg = new DataContractJsonSerializer(typeof(AppConfig)).ReadObject(fs) as AppConfig;
+                    if (cfg?.Profiles == null || cfg.Profiles.Any(p => p == null || string.IsNullOrWhiteSpace(p.Id)) ||
+                        cfg.Profiles.Select(p => p.Id).Distinct().Count() != cfg.Profiles.Count)
+                        throw new SerializationException("Повреждён список компьютеров.");
                     return cfg;
                 }
             }
-            catch
+            catch (FileNotFoundException) { return new AppConfig(); }
+            catch (DirectoryNotFoundException) { return new AppConfig(); }
+        }
+
+        public static bool Save(AppConfig config)
+        {
+            try { Write(ConfigFilePath, config); return true; }
+            catch (Exception ex)
             {
-                return new AppConfig();
+                System.Windows.Forms.MessageBox.Show("Не удалось сохранить профили. " + ex.Message, "SilentRDP");
+                return false;
             }
         }
 
-        public static void Save(AppConfig config)
+        internal static void Write(string path, AppConfig config)
         {
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
-                Directory.CreateDirectory(ConfigDirectory);
-                string tmp = ConfigFilePath + ".tmp";
-                using (var fs = File.Create(tmp))
+                using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    var serializer = new DataContractJsonSerializer(typeof(AppConfig));
-                    serializer.WriteObject(fs, config);
+                    new DataContractJsonSerializer(typeof(AppConfig)).WriteObject(fs, config);
+                    fs.Flush(true);
                 }
-                if (File.Exists(ConfigFilePath)) File.Delete(ConfigFilePath);
-                File.Move(tmp, ConfigFilePath);
+                if (File.Exists(path)) File.Replace(tmp, path, path + ".bak");
+                else File.Move(tmp, path);
             }
-            catch
-            {
-                // Ignore disk write failure gracefully
-            }
+            finally { if (File.Exists(tmp)) File.Delete(tmp); }
         }
     }
 }
