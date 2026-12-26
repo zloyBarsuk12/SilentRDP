@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
@@ -11,7 +11,7 @@ using SilentRDP.Updater;
 
 namespace SilentRDP.UI
 {
-    public sealed class MainForm : Form, IMessageFilter
+    public sealed partial class MainForm : Form, IMessageFilter
     {
         private const int ResizeEdgeGrip = 6;
         private const int CornerResizeGrip = 14;
@@ -100,6 +100,7 @@ namespace SilentRDP.UI
             };
             _titleBar.TabCloseClicked += CloseTabByProfileId;
             _titleBar.DisconnectActiveClicked += DisconnectActiveSession;
+            _titleBar.PowerClicked += ShowPower;
             _titleBar.ReconnectClicked += () =>
             {
                 if (_currentProfile != null) SwitchToProfile(_currentProfile, forceReconnect: true);
@@ -172,7 +173,7 @@ namespace SilentRDP.UI
             _btnQuickConnect.Click += (s, e) =>
             {
                 var target = _currentProfile ?? _config.GetLastOrFirstProfile();
-                if (target != null) SwitchToProfile(target, forceReconnect: false);
+                if (target != null) SwitchToProfile(target, forceReconnect: true);
                 else OpenProfilesOverlay();
             };
 
@@ -358,6 +359,7 @@ namespace SilentRDP.UI
             _pill.ScaleModeSelected += OnScaleModeSelected;
             _pill.ProfileQuickSelected += p => SwitchToProfile(p, forceReconnect: false);
             _pill.DisconnectActiveClicked += DisconnectActiveSession;
+            _pill.PowerClicked += ShowPower;
             _pill.ReconnectClicked += () =>
             {
                 if (_currentProfile != null) SwitchToProfile(_currentProfile, forceReconnect: true);
@@ -680,6 +682,13 @@ namespace SilentRDP.UI
                  targetSession.ConnectionState == RdpConnectionState.Connecting ||
                  targetSession.ConnectionState == RdpConnectionState.Reconnecting);
 
+            if (!forceReconnect && _waiting.ContainsKey(targetSession) && profile.SameConnection(targetSession.ConnectionProfile)
+                && targetSession.ConnectionState == RdpConnectionState.Disconnected)
+            {
+                OnSessionStateChanged(profile.Id, RdpConnectionState.Disconnected, "Ожидание RDP после перезагрузки…");
+                return;
+            }
+            if (!alreadyLive) _waiting.Remove(targetSession);
             if (alreadyLive)
             {
                 // Instant Z-order swap (<1ms): ZERO SW_HIDE, ZERO RDW_ERASE, ZERO forced display mode-set!
@@ -797,6 +806,7 @@ namespace SilentRDP.UI
             RdpHostControl session;
             if (_sessions.TryGetValue(profileId, out session))
             {
+                _waiting.Remove(session);
                 _sessions.Remove(profileId);
                 if (_activeRdp == session)
                 {
@@ -816,6 +826,7 @@ namespace SilentRDP.UI
         private void DisconnectAllSessions()
         {
             var all = _sessions.Values.ToList();
+            _waiting.Clear();
             _sessions.Clear();
             _tabOrder.Clear();
             _activeRdp = null;

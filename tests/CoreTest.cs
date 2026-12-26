@@ -1,5 +1,8 @@
-using System;
+﻿using System;
 using System.IO;
+using System.Threading.Tasks;
+using SilentRDP.UI;
+using SilentRDP.Rdp;
 using System.Linq;
 using System.Security.Cryptography;
 using SilentRDP.Models;
@@ -21,8 +24,38 @@ class CoreTest
         throw new Exception(name);
     }
 
+    static void CheckPower()
+    {
+        Check(Power.Command(true, false).EndsWith(" /r /t 0"), "normal reboot");
+        Check(Power.Command(true, true).EndsWith(" /r /t 0 /f"), "force reboot");
+        Check(Power.Command(false, false).EndsWith(" /s /t 0"), "shutdown");
+        foreach (var target in new[] {"", ".", "localhost", "127.0.0.1", "::1", "0.0.0.0", "a:3389", Environment.MachineName})
+            Check(!Power.ValidRemote(target), "reject local or invalid RPC target");
+        Check(Power.ValidRemote("pc.example.org") && Power.ValidRemote("192.0.2.1"), "remote target");
+        foreach (var mode in new[] {"normal", "cancel", "timeout", "native", "stay", "cancel during probe"})
+        {
+            long now = 0;
+            int attempts = 0, probes = 0;
+            bool valid = true;
+            var result = Power.Recover(() => valid,
+                () => mode == "stay" || now < 1000 || (mode == "native" && now >= 21000)
+                    ? RdpConnectionState.Connected : mode == "native" ? RdpConnectionState.Reconnecting : RdpConnectionState.Disconnected,
+                () => {
+                    probes++;
+                    if (mode == "cancel during probe") valid = false;
+                    return Task.FromResult(mode == "cancel during probe" || (mode == "normal" && probes >= 3));
+                },
+                ms => { now += ms; if (now >= 6000 && mode == "cancel") valid = false; return Task.CompletedTask; },
+                () => now, () => {}, () => attempts++).GetAwaiter().GetResult();
+            Check(attempts == (mode == "normal" ? 1 : 0) && (result != null) == (mode == "timeout")
+                && (mode != "normal" || (probes == 3 && now >= 26000))
+                && (mode != "native" || probes == 0), "recovery " + mode);
+        }
+    }
+
     static int Main()
     {
+        CheckPower();
         string dir = Path.Combine(Path.GetTempPath(), "SilentRDP-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         try

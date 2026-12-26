@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -29,7 +29,7 @@ namespace SilentRDP.UI
         private readonly ModernButton _btnSmart;
         private readonly ModernButton _btnAutoRes;
         private readonly Label _lblClipboard;
-        private readonly ModernButton _btnReconnect;
+        private readonly ModernButton _btnReconnect, _btnPower;
         private readonly ModernButton _btnUpdate;
         private readonly ModernButton _btnSettings;
         private readonly ModernButton _btnPin;
@@ -46,6 +46,7 @@ namespace SilentRDP.UI
         public event Action<ScaleMode> ScaleModeSelected;
         public event Action<RdpProfile> ProfileQuickSelected;
         public event Action DisconnectActiveClicked;
+        public event Action<Control> PowerClicked;
         public event Action ReconnectClicked;
         public event Action UpdateClicked;
         public event Action SettingsClicked;
@@ -119,6 +120,8 @@ namespace SilentRDP.UI
             };
             _toolTip.SetToolTip(_lblClipboard, "Проброс: только буфер обмена (звук и диски отключены)");
 
+            _btnPower = CreateIconBtn("⏻", "Питание удалённого компьютера");
+            _btnPower.Click += (s, e) => PowerClicked?.Invoke(_btnPower);
             _btnReconnect = CreateIconBtn("↻", "Переподключить");
             _btnReconnect.Click += (s, e) => ReconnectClicked?.Invoke();
 
@@ -159,7 +162,7 @@ namespace SilentRDP.UI
             Controls.AddRange(new Control[]
             {
                 _btnProfile, _btnSmart, _btnAutoRes, _lblClipboard,
-                _btnReconnect, _btnUpdate, _btnSettings, _btnPin, _btnFullscreen, _btnMinimize, _btnClose
+                _btnPower, _btnReconnect, _btnUpdate, _btnSettings, _btnPin, _btnFullscreen, _btnMinimize, _btnClose
             });
 
             _toolTip.SetToolTip(_btnSmart, "Smart Scale — плавное растягивание картинки под окно");
@@ -207,6 +210,12 @@ namespace SilentRDP.UI
             return btn;
         }
 
+        internal void PowerMenuOpen(bool open)
+        {
+            _menuOpen = open;
+            _lastHoverUtc = DateTime.UtcNow;
+        }
+
         private void LayoutControls()
         {
             int x = 44; // Room for status dot + explicit drag grip (⋮⋮)
@@ -224,6 +233,7 @@ namespace SilentRDP.UI
             _lblClipboard.Location = new Point(x, y);
             x += _lblClipboard.Width + 4;
 
+            _btnPower.Location = new Point(x, y); x += 27;
             _btnReconnect.Location = new Point(x, y); x += 27;
             if (_hasUpdate)
             {

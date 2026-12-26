@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Runtime.InteropServices;
 
 namespace SilentRDP.Rdp
@@ -98,7 +98,8 @@ namespace SilentRDP.Rdp
 
         // IMsRdpClientNonScriptable (vft 104..112)
         void NotifyRedirectDeviceChange(UIntPtr wParam, IntPtr lParam);
-        void SendKeys(int numKeys, ref bool pbArrayKeyUp, ref int plKeyData);
+        void SendKeys(int numKeys, [In, MarshalAs(UnmanagedType.LPArray, SizeParamIndex=0)] short[] pbArrayKeyUp,
+            [In, MarshalAs(UnmanagedType.LPArray, SizeParamIndex=0)] int[] plKeyData);
 
         // IMsRdpClientNonScriptable2 (vft 120..128)
         void put_UIParentWindowHandle(IntPtr phwndUIParentWindowHandle);

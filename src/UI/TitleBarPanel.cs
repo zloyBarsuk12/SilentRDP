@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -179,7 +179,7 @@ namespace SilentRDP.UI
         private readonly ModernButton _btnAutoRes;
         private readonly Label _lblClipboard;
         private readonly ModernButton _btnUpdate;
-        private readonly ModernButton _btnReconnect;
+        private readonly ModernButton _btnReconnect, _btnPower;
         private readonly ModernButton _btnSettings;
         private readonly ModernButton _btnHideBar;
         private readonly ModernButton _btnFullscreen;
@@ -199,6 +199,7 @@ namespace SilentRDP.UI
         public event Action<string> TabSelected;
         public event Action<string> TabCloseClicked;
         public event Action DisconnectActiveClicked;
+        public event Action<Control> PowerClicked;
         public event Action ReconnectClicked;
         public event Action UpdateClicked;
         public event Action SettingsClicked;
@@ -272,6 +273,8 @@ namespace SilentRDP.UI
             };
             _btnUpdate.Click += (s, e) => UpdateClicked?.Invoke();
 
+            _btnPower = CreateIconBtn("⏻", "Питание удалённого компьютера");
+            _btnPower.Click += (s, e) => PowerClicked?.Invoke(_btnPower);
             _btnReconnect = CreateIconBtn("↻", "Переподключить активную вкладку");
             _btnReconnect.Click += (s, e) => ReconnectClicked?.Invoke();
 
@@ -303,7 +306,7 @@ namespace SilentRDP.UI
             {
                 _btnNewTab,
                 _btnSmart, _btnAutoRes, _lblClipboard, _btnUpdate,
-                _btnReconnect, _btnSettings, _btnHideBar, _btnFullscreen,
+                _btnPower, _btnReconnect, _btnSettings, _btnHideBar, _btnFullscreen,
                 _btnMinimize, _btnMaximize, _btnClose
             });
 
@@ -385,6 +388,7 @@ namespace SilentRDP.UI
             _btnUpdate.Size = new Size(ScalePx(68), btnH);
 
             Size iconSize = new Size(ScalePx(26), btnH);
+            _btnPower.Size = iconSize;
             _btnReconnect.Size = iconSize;
             _btnSettings.Size = iconSize;
             _btnHideBar.Size = iconSize;
@@ -475,6 +479,8 @@ namespace SilentRDP.UI
             right -= _btnHideBar.Width + gapSmall;
             _btnSettings.Location = new Point(right - _btnSettings.Width, y);
             right -= _btnSettings.Width + gapSmall;
+            _btnPower.Location = new Point(right - _btnPower.Width, y);
+            right -= _btnPower.Width + gapMed;
             _btnReconnect.Location = new Point(right - _btnReconnect.Width, y);
             right -= _btnReconnect.Width + gapMed;
 

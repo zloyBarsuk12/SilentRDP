@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -328,6 +328,22 @@ namespace SilentRDP.Rdp
             {
                 SetState(RdpConnectionState.Disconnected, "Ошибка запуска подключения: " + ex.Message);
             }
+        }
+
+        internal void RemoteKeys(params int[] scans)
+        {
+            if (_state != RdpConnectionState.Connected || !IsActiveTab || _client == null)
+                throw new InvalidOperationException("Сеанс недоступен.");
+            var up = new short[2 * scans.Length];
+            var data = new int[up.Length];
+            for (int i = 0; i < scans.Length; i++)
+            {
+                int j = data.Length - 1 - i;
+                data[i] = 1 | (scans[i] << 16);
+                data[j] = data[i] | unchecked((int)0xc0000000);
+                up[j] = -1;
+            }
+            ((IMsRdpClientNonScriptable5)_client).SendKeys(data.Length, up, data);
         }
 
         public void DisconnectSafe()
