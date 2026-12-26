@@ -89,6 +89,27 @@ class CoreTest
                 Check(restored.Profiles.Single(x => x.Id == "devices").SameConnection(copy)
                     && restored.Profiles.Single(x => x.Id == p.Id).SameConnection(p), "device settings per profile " + mask);
             }
+            var consent = p.Snapshot();
+            consent.RedirectMicrophone = true;
+            Check(consent.AskAboutDevices, "existing microphone asks");
+            consent.RememberDevices(true);
+            Check(!consent.AskAboutDevices && consent.RedirectMicrophone, "remember microphone");
+            var consentConfig = new AppConfig();
+            consentConfig.Profiles.Add(consent);
+            string consentFile = Path.Combine(dir, "consent.json");
+            ConfigStore.Write(consentFile, consentConfig);
+            Check(!ConfigStore.Read(consentFile).Profiles.Single().AskAboutDevices, "persist consent");
+            foreach (var change in new Action<RdpProfile>[] {
+                x => x.Id = "new", x => x.Host = "other", x => x.Port++,
+                x => x.Username = "other", x => x.RedirectSmartCards = true,
+                x => x.PlayRemoteAudio = true, x => x.RequireTrustedServer = true })
+            {
+                var changed = consent.Snapshot();
+                change(changed);
+                Check(changed.AskAboutDevices, "changed scope asks again");
+            }
+            consent.RememberDevices(false);
+            Check(consent.AskAboutDevices, "revoke device consent");
             p.SetPassword("test-only");
             Check(p.GetPassword() == "test-only" && p.EncryptedPassword != "test-only", "DPAPI");
             var original = p.Snapshot();

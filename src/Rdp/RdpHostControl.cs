@@ -297,14 +297,21 @@ namespace SilentRDP.Rdp
                 }
                 catch { }
 
+                // Fail closed if a reused control cannot restore the required device prompt.
+                var consentControl = GetOcx() as IMsRdpClientNonScriptable5;
+                bool ask = profile.AskAboutDevices;
+                if (consentControl != null) consentControl.put_ShowRedirectionWarningDialog(ask);
+                if (ask && (consentControl == null || !consentControl.get_ShowRedirectionWarningDialog()))
+                    throw new InvalidOperationException("Не удалось включить запрос доступа к устройствам.");
+
                 // Keep server authentication and credential warnings available.
                 try
                 {
-                    var ns5 = GetOcx() as IMsRdpClientNonScriptable5;
+                    var ns5 = consentControl;
                     if (ns5 != null)
                     {
                         SafeCall(() => ns5.put_UIParentWindowHandle(Handle));
-                        SafeCall(() => ns5.put_ShowRedirectionWarningDialog(profile.RedirectMicrophone || profile.RedirectSmartCards));
+
                         SafeCall(() => ns5.put_PromptForCredentials(!hasPassword));
                         SafeCall(() => ns5.put_NegotiateSecurityLayer(true));
                         SafeCall(() => ns5.put_EnableCredSspSupport(true));

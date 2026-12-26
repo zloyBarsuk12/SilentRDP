@@ -51,6 +51,48 @@ namespace SilentRDP.Models
         [DataMember] public bool PlayRemoteAudio { get; set; }
         [DataMember] public bool RedirectSmartCards { get; set; }
 
+        [DataMember(EmitDefaultValue = false)] private string DeviceConsent;
+
+        private byte[] ConsentScope()
+        {
+            using (var stream = new MemoryStream())
+            using (var writer = new BinaryWriter(stream))
+            {
+                writer.Write("SilentRDP.devices.v1.clipboard");
+                writer.Write(Id ?? "");
+                writer.Write(Host ?? "");
+                writer.Write(Port);
+                writer.Write(Username ?? "");
+                writer.Write(RequireTrustedServer);
+                writer.Write(RedirectMicrophone);
+                writer.Write(RedirectSmartCards);
+                writer.Write(PlayRemoteAudio);
+                return stream.ToArray();
+            }
+        }
+
+        internal bool HasDeviceConsent()
+        {
+            if (string.IsNullOrEmpty(DeviceConsent) || !(RedirectMicrophone || RedirectSmartCards)) return false;
+            try
+            {
+                var data = ProtectedData.Unprotect(Convert.FromBase64String(DeviceConsent),
+                    ConsentScope(), DataProtectionScope.CurrentUser);
+                return data.Length == 1 && data[0] == 1;
+            }
+            catch (CryptographicException) { return false; }
+            catch (FormatException) { return false; }
+        }
+
+        internal void RememberDevices(bool allow)
+        {
+            DeviceConsent = allow && (RedirectMicrophone || RedirectSmartCards)
+                ? Convert.ToBase64String(ProtectedData.Protect(new byte[] { 1 }, ConsentScope(), DataProtectionScope.CurrentUser))
+                : null;
+        }
+
+        internal bool AskAboutDevices => (RedirectMicrophone || RedirectSmartCards) && !HasDeviceConsent();
+
         internal uint AudioMode => PlayRemoteAudio ? 0u : 2u;
 
         public RdpProfile Snapshot() => (RdpProfile)MemberwiseClone();

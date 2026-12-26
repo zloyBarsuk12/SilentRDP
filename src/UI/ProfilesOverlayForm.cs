@@ -34,6 +34,7 @@ namespace SilentRDP.UI
         private readonly ModernButton _btnUpdateAction;
 
         private readonly CheckBox _locked = new CheckBox();
+        private readonly CheckBox _rememberDevices = new CheckBox();
         private readonly CheckBox _microphone = new CheckBox();
         private readonly CheckBox _playback = new CheckBox();
         private readonly CheckBox _cards = new CheckBox();
@@ -265,7 +266,22 @@ namespace SilentRDP.UI
             AddOption(_microphone, "Микрофон → ПК", rx, 398);
             AddOption(_playback, "Звук с ПК", rx + 166, 398);
             AddOption(_cards, "Смарт-карты / токены", rx + 291, 398);
+            AddOption(_rememberDevices, "Запомнить разрешение на устройства", rx, 426);
+            _rememberDevices.Enabled = false;
+            EventHandler resetConsent = (s, e) =>
+            {
+                _rememberDevices.Checked = false;
+                _rememberDevices.Enabled = _microphone.Checked || _cards.Checked;
+            };
+            _txtHost.TextChanged += resetConsent;
+            _txtPort.TextChanged += resetConsent;
+            _txtUser.TextChanged += resetConsent;
+            _microphone.CheckedChanged += resetConsent;
+            _cards.CheckedChanged += resetConsent;
+            _playback.CheckedChanged += resetConsent;
+            _trusted.CheckedChanged += resetConsent;
             var devices = new ToolTip();
+            devices.SetToolTip(_rememberDevices, "Только для этого профиля и выбранных ресурсов. Снимите флажок, чтобы вернуть запрос.");
             devices.SetToolTip(_microphone, "Передавать этот микрофон в удалённый сеанс, в том числе в фоновой вкладке.");
             devices.SetToolTip(_playback, "Воспроизводить звук удалённого компьютера здесь.");
             devices.SetToolTip(_cards, "Предоставить удалённому ПК доступ ко всем совместимым смарт-картам и токенам через PC/SC.");
@@ -276,7 +292,7 @@ namespace SilentRDP.UI
                 _rbAutoRes.Enabled = !_locked.Checked;
                 if (_locked.Checked) _rbSmartScale.Checked = true;
             };
-            _display.SetBounds(20, 455, 718, 26);
+            _display.SetBounds(20, 451, 718, 22);
             _display.ForeColor = Theme.TextSecondary;
             _display.Font = Theme.FontRegular(9f);
             _display.AutoEllipsis = true;
@@ -285,7 +301,7 @@ namespace SilentRDP.UI
             _lblHint = new Label
             {
                 Text = "",
-                Location = new Point(rx, 426),
+                Location = new Point(rx, 476),
                 Size = new Size(colW, 22),
                 AutoEllipsis = true,
                 ForeColor = Theme.Warning,
@@ -590,6 +606,7 @@ namespace SilentRDP.UI
             _microphone.Checked = _selected.RedirectMicrophone;
             _playback.Checked = _selected.PlayRemoteAudio;
             _cards.Checked = _selected.RedirectSmartCards;
+            _rememberDevices.Checked = _selected.HasDeviceConsent();
             _locked.Checked = _selected.LockResolution;
             _txtPass.UseSystemPasswordChar = true;
 
@@ -650,6 +667,23 @@ namespace SilentRDP.UI
             {
                 _lblHint.Text = "Windows не смогла сохранить пароль. Профиль не изменён.";
                 return false;
+            }
+            if (!_rememberDevices.Checked) next.RememberDevices(false);
+            else if (!next.HasDeviceConsent())
+            {
+                string resources = "Буфер обмена" + (next.RedirectMicrophone ? "\nМикрофон и устройства записи" : "")
+                    + (next.RedirectSmartCards ? "\nСмарт-карты и токены" : "");
+                if (MessageBox.Show(this, "Разрешить доступ при каждом подключении к " + next.EndpointText +
+                    " (" + next.Username + ")?\n\n" + resources +
+                    "\n\nРазрешение действует и при автоматическом подключении. Выбирайте только доверенный компьютер.",
+                    "Запомнить разрешение", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button2) != DialogResult.Yes) return false;
+                try { next.RememberDevices(true); }
+                catch (System.Security.Cryptography.CryptographicException)
+                {
+                    _lblHint.Text = "Не удалось сохранить разрешение. Снимите флажок и повторите.";
+                    return false;
+                }
             }
             int index = _config.Profiles.IndexOf(_selected);
             connectionParamsChanged = !_selected.SameConnection(next);
