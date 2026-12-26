@@ -269,17 +269,17 @@ namespace SilentRDP.Rdp
                 adv.SmartSizing = true; // Always smooth scaling during resize
                 adv.NetworkConnectionType = 6; // LAN profile for crisp font rendering & speed
 
-                // Strictly clipboard ONLY; disable audio, drives, printers, ports, devices
+                // Apply both enabled and disabled states on every connection, including reused controls.
                 adv.RedirectClipboard = true;
                 adv.RedirectDrives = false;
                 adv.RedirectPrinters = false;
                 adv.RedirectPorts = false;
-                adv.RedirectSmartCards = false;
+                adv.RedirectSmartCards = profile.RedirectSmartCards;
                 adv.RedirectDevices = false;
                 adv.RedirectPOSDevices = false;
                 adv.RedirectDirectX = false;
-                adv.AudioRedirectionMode = 2; // 2 = Do not play audio
-                adv.AudioCaptureRedirectionMode = false;
+                adv.AudioRedirectionMode = profile.AudioMode;
+                adv.AudioCaptureRedirectionMode = profile.RedirectMicrophone;
 
                 // Keep RDP strictly embedded inside our single window (never pop out into a standalone mstsc window)
                 try { _client.FullScreen = false; } catch { }
@@ -291,7 +291,7 @@ namespace SilentRDP.Rdp
                     if (sec != null)
                     {
                         sec.FullScreen = 0;
-                        sec.AudioRedirectionMode = 2;
+                        sec.AudioRedirectionMode = (int)profile.AudioMode;
                         sec.KeyboardHookMode = 2; // Apply Windows key combos only in fullscreen, or 1 = on remote
                     }
                 }
@@ -304,7 +304,7 @@ namespace SilentRDP.Rdp
                     if (ns5 != null)
                     {
                         SafeCall(() => ns5.put_UIParentWindowHandle(Handle));
-                        SafeCall(() => ns5.put_ShowRedirectionWarningDialog(false));
+                        SafeCall(() => ns5.put_ShowRedirectionWarningDialog(profile.RedirectMicrophone || profile.RedirectSmartCards));
                         SafeCall(() => ns5.put_PromptForCredentials(!hasPassword));
                         SafeCall(() => ns5.put_NegotiateSecurityLayer(true));
                         SafeCall(() => ns5.put_EnableCredSspSupport(true));

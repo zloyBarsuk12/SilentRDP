@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
@@ -47,6 +47,12 @@ namespace SilentRDP.Models
         [DataMember] public bool LockResolution { get; set; }
         [DataMember] public bool RequireTrustedServer { get; set; }
 
+        [DataMember] public bool RedirectMicrophone { get; set; }
+        [DataMember] public bool PlayRemoteAudio { get; set; }
+        [DataMember] public bool RedirectSmartCards { get; set; }
+
+        internal uint AudioMode => PlayRemoteAudio ? 0u : 2u;
+
         public RdpProfile Snapshot() => (RdpProfile)MemberwiseClone();
 
         public bool SameConnection(RdpProfile other)
@@ -54,7 +60,10 @@ namespace SilentRDP.Models
             return other != null && string.Equals(Host, other.Host, StringComparison.OrdinalIgnoreCase)
                 && Port == other.Port && Username == other.Username && EncryptedPassword == other.EncryptedPassword
                 && FixedResolution == other.FixedResolution && LockResolution == other.LockResolution
-                && RequireTrustedServer == other.RequireTrustedServer;
+                && RequireTrustedServer == other.RequireTrustedServer
+                && RedirectMicrophone == other.RedirectMicrophone
+                && PlayRemoteAudio == other.PlayRemoteAudio
+                && RedirectSmartCards == other.RedirectSmartCards;
         }
 
         public ScaleMode GetScaleMode()

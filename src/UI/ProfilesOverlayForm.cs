@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -34,6 +34,9 @@ namespace SilentRDP.UI
         private readonly ModernButton _btnUpdateAction;
 
         private readonly CheckBox _locked = new CheckBox();
+        private readonly CheckBox _microphone = new CheckBox();
+        private readonly CheckBox _playback = new CheckBox();
+        private readonly CheckBox _cards = new CheckBox();
         private readonly CheckBox _trusted = new CheckBox();
         private readonly CheckBox _restore = new CheckBox();
         private readonly CheckBox _diagnostics = new CheckBox();
@@ -259,6 +262,14 @@ namespace SilentRDP.UI
             AddOption(_trusted, "Только доверенный сервер", rx + 244, 342);
             AddOption(_restore, "Восстанавливать вкладки", rx, 370);
             AddOption(_diagnostics, "Журнал диагностики", rx + 244, 370);
+            AddOption(_microphone, "Микрофон → ПК", rx, 398);
+            AddOption(_playback, "Звук с ПК", rx + 166, 398);
+            AddOption(_cards, "Смарт-карты / токены", rx + 291, 398);
+            var devices = new ToolTip();
+            devices.SetToolTip(_microphone, "Передавать этот микрофон в удалённый сеанс, в том числе в фоновой вкладке.");
+            devices.SetToolTip(_playback, "Воспроизводить звук удалённого компьютера здесь.");
+            devices.SetToolTip(_cards, "Предоставить удалённому ПК доступ ко всем совместимым смарт-картам и токенам через PC/SC.");
+            Disposed += (s, e) => devices.Dispose();
             _chkAutoConnect.CheckedChanged += (s, e) => _restore.Enabled = _chkAutoConnect.Checked;
             _locked.CheckedChanged += (s, e) =>
             {
@@ -274,7 +285,7 @@ namespace SilentRDP.UI
             _lblHint = new Label
             {
                 Text = "",
-                Location = new Point(rx, 411),
+                Location = new Point(rx, 426),
                 Size = new Size(colW, 22),
                 AutoEllipsis = true,
                 ForeColor = Theme.Warning,
@@ -576,6 +587,9 @@ namespace SilentRDP.UI
             try { _txtPass.Text = _selected.GetPassword(); }
             catch (System.Security.Cryptography.CryptographicException) { _passwordUnreadable = true; }
             _trusted.Checked = _selected.RequireTrustedServer;
+            _microphone.Checked = _selected.RedirectMicrophone;
+            _playback.Checked = _selected.PlayRemoteAudio;
+            _cards.Checked = _selected.RedirectSmartCards;
             _locked.Checked = _selected.LockResolution;
             _txtPass.UseSystemPasswordChar = true;
 
@@ -617,6 +631,9 @@ namespace SilentRDP.UI
             next.Username = _txtUser.Text.Trim();
             next.LockResolution = _locked.Checked;
             next.RequireTrustedServer = _trusted.Checked;
+            next.RedirectMicrophone = _microphone.Checked;
+            next.PlayRemoteAudio = _playback.Checked;
+            next.RedirectSmartCards = _cards.Checked;
             next.FixedResolution = _cmbResolution.SelectedIndex <= 0 ? "" : _cmbResolution.SelectedItem.ToString();
             if (next.LockResolution && next.FixedResolution.Length == 0)
             {

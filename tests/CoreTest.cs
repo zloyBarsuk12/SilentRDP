@@ -71,6 +71,24 @@ class CoreTest
             var cfg = ConfigStore.Read(file);
             var p = cfg.Profiles.Single();
             Check(cfg.AutoConnectOnStartup && !cfg.RestoreTabs && !p.RequireTrustedServer && !p.LockResolution, "legacy settings");
+            Check(!p.RedirectMicrophone && !p.PlayRemoteAudio && !p.RedirectSmartCards && p.AudioMode == 2, "legacy devices disabled");
+            for (int mask = 0; mask < 8; mask++)
+            {
+                var copy = p.Snapshot();
+                copy.RedirectMicrophone = (mask & 1) != 0;
+                copy.PlayRemoteAudio = (mask & 2) != 0;
+                copy.RedirectSmartCards = (mask & 4) != 0;
+                Check(copy.SameConnection(p) == (mask == 0) && copy.AudioMode == ((mask & 2) != 0 ? 0u : 2u), "device reconnect " + mask);
+                var pair = new AppConfig();
+                copy.Id = "devices";
+                pair.Profiles.Add(copy);
+                pair.Profiles.Add(p);
+                string settings = Path.Combine(dir, "devices.json");
+                ConfigStore.Write(settings, pair);
+                var restored = ConfigStore.Read(settings);
+                Check(restored.Profiles.Single(x => x.Id == "devices").SameConnection(copy)
+                    && restored.Profiles.Single(x => x.Id == p.Id).SameConnection(p), "device settings per profile " + mask);
+            }
             p.SetPassword("test-only");
             Check(p.GetPassword() == "test-only" && p.EncryptedPassword != "test-only", "DPAPI");
             var original = p.Snapshot();
